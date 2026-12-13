@@ -117,7 +117,9 @@ alpha-bot/
       extension.py         # same task, payload embedded for the extension
       scrape.py            # OPTIONAL [scrape] extra: Playwright, persistent profile
   extension/
-    manifest.json          # MV3, host perms: discord.com, teams.microsoft.com, teams.cloud.microsoft
+    manifest.json          # Chromium MV3 (service worker), host perms: discord.com, teams.*.microsoft.*
+    manifest.firefox.json  # Firefox MV3 variant (background event-page scripts + gecko id, ≥121)
+    api.js                 # cross-browser promise wrapper (chrome.* / browser.*) used by all scripts
     background.js          # "sent on Teams" → find Discord tab → trigger Mark Sent
     content/discord.js     # stores task payload on task-button click; auto-clicks Mark Sent
     content/teams.js       # fills Teams new-chat recipient + message; detects Send; never sends

@@ -2,14 +2,14 @@ const autoFill = document.getElementById("autoFill");
 const autoMark = document.getElementById("autoMark");
 
 async function load() {
-  const data = await chrome.storage.local.get("settings");
+  const data = await AlphaExt.storageGet("settings");
   const settings = data.settings || {};
   autoFill.checked = settings.autoFill !== false;
   autoMark.checked = settings.autoMark !== false;
 }
 
 async function save() {
-  await chrome.storage.local.set({
+  await AlphaExt.storageSet({
     settings: { autoFill: autoFill.checked, autoMark: autoMark.checked },
   });
 }

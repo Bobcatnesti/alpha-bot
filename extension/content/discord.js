@@ -32,10 +32,10 @@
   }
 
   async function storePayload(payload) {
-    const data = await chrome.storage.local.get("pendingTasks");
+    const data = await AlphaExt.storageGet("pendingTasks");
     const tasks = data.pendingTasks || {};
     tasks[payload.taskId] = payload;
-    await chrome.storage.local.set({ pendingTasks: tasks, lastTaskId: payload.taskId });
+    await AlphaExt.storageSet({ pendingTasks: tasks, lastTaskId: payload.taskId });
   }
 
   // Remember payloads from existing links (e.g. after a page reload).
@@ -73,18 +73,18 @@
   }
 
   async function autoClickMarkSent(taskId, attempts = 24) {
-    const settings = (await chrome.storage.local.get("settings")).settings || {};
+    const settings = (await AlphaExt.storageGet("settings")).settings || {};
     if (settings.autoMark === false) return false; // admin opted out in options
     for (let i = 0; i < attempts; i++) {
       const btn = findMarkSentButton(taskId);
       if (btn && !btn.disabled) {
         btn.focus();
         btn.click();
-        const data = await chrome.storage.local.get("pendingTasks");
+        const data = await AlphaExt.storageGet("pendingTasks");
         const tasks = data.pendingTasks || {};
         if (tasks[taskId]) {
           tasks[taskId].status = "sent";
-          await chrome.storage.local.set({ pendingTasks: tasks });
+          await AlphaExt.storageSet({ pendingTasks: tasks });
         }
         return true;
       }
@@ -93,7 +93,7 @@
     return false;
   }
 
-  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  AlphaExt.onMessageAdd((message, _sender, sendResponse) => {
     if (message?.action === "autoMarkSent" && message.taskId) {
       autoClickMarkSent(message.taskId).then((ok) => sendResponse({ ok }));
       return true; // async response

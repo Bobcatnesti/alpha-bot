@@ -78,11 +78,19 @@ can press **Talk to an admin** at any time.
 
 ## Browser extension (optional, recommended)
 
-`extension/` is an unpacked Manifest V3 extension for Chrome/Edge:
+`extension/` is an unpacked Manifest V3 extension for Chrome/Edge **and Firefox**
+(one codebase; `api.js` wraps the `chrome.*`/`browser.*` differences):
 
-1. `chrome://extensions` → Developer mode → **Load unpacked** → select `extension/`.
-2. Open Discord and Teams once so the content scripts register.
-3. Toggle auto-fill / auto-mark-sent in the extension options.
+- **Chrome/Edge/Brave:** `chrome://extensions` → Developer mode → **Load unpacked**
+  → select `extension/` (uses `manifest.json`).
+- **Firefox (≥121):** `about:debugging#/runtime/this-firefox` → **Load Temporary
+  Add-on…** → select `extension/manifest.firefox.json`. Temporary add-ons unload
+  when Firefox restarts — for a permanent install, sign it via
+  [web-ext](https://extensionworkshop.com/documentation/develop/webextension-packaging-and-signing/)
+  / AMO, or keep the folder and reload it each session.
+
+Then open Discord and Teams once so the content scripts register, and toggle
+auto-fill / auto-mark-sent in the extension options.
 
 The extension never sends anything itself: it fills the Teams chat, the admin
 presses Send, and the extension then auto-clicks **Mark Sent** in the Discord tab.

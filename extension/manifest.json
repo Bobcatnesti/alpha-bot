@@ -15,7 +15,7 @@
   "content_scripts": [
     {
       "matches": ["https://discord.com/*"],
-      "js": ["content/discord.js"],
+      "js": ["api.js", "content/discord.js"],
       "run_at": "document_idle"
     },
     {
@@ -23,7 +23,7 @@
         "https://teams.microsoft.com/*",
         "https://teams.cloud.microsoft/*"
       ],
-      "js": ["content/teams.js"],
+      "js": ["api.js", "content/teams.js"],
       "run_at": "document_idle"
     }
   ],

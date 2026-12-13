@@ -5,7 +5,7 @@
  * After the send is detected, it notifies the background worker, which tells
  * the Discord tab to auto-click "Mark Sent".
  *
- * Payload source: chrome.storage set by discord.js when the admin clicked the
+ * Payload source: extension storage set by discord.js when the admin clicked the
  * task's "Open Teams" button (Teams strips unknown URL params, so storage —
  * not the URL — is the reliable channel). A #alpha-task= fragment on this
  * page is also honored as a fallback.
@@ -69,7 +69,7 @@
       };
       return;
     }
-    const data = await chrome.storage.local.get(["pendingTasks", "lastTaskId", "settings"]);
+    const data = await AlphaExt.storageGet(["pendingTasks", "lastTaskId", "settings"]);
     const tasks = data.pendingTasks || {};
     const id = data.lastTaskId || Object.keys(tasks).pop();
     if (id && tasks[id] && tasks[id].status !== "sent") task = tasks[id];
@@ -134,13 +134,13 @@
   async function reportSent() {
     if (!task || reported) return;
     reported = true;
-    const data = await chrome.storage.local.get("pendingTasks");
+    const data = await AlphaExt.storageGet("pendingTasks");
     const tasks = data.pendingTasks || {};
     if (tasks[task.taskId]) {
       tasks[task.taskId].status = "sent-detected";
-      await chrome.storage.local.set({ pendingTasks: tasks });
+      await AlphaExt.storageSet({ pendingTasks: tasks });
     }
-    chrome.runtime.sendMessage({ action: "teamsSent", taskId: task.taskId });
+    AlphaExt.runtimeSendMessage({ action: "teamsSent", taskId: task.taskId });
   }
 
   // The admin's Send click is the only send trigger — we just observe it.
