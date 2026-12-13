@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Alpha Verify — options</title>
+    <style>
+      body { font-family: system-ui, sans-serif; margin: 16px; max-width: 420px; }
+      label { display: block; margin: 10px 0; }
+      .hint { color: #555; font-size: 12px; }
+    </style>
+  </head>
+  <body>
+    <h1>Alpha Verify — Teams Code Helper</h1>
+    <label>
+      <input type="checkbox" id="autoFill" checked />
+      Auto-fill the Teams recipient + message from a Discord code task
+    </label>
+    <label>
+      <input type="checkbox" id="autoMark" checked />
+      Auto-click “Mark Sent” in Discord after I press Send in Teams
+    </label>
+    <p class="hint">
+      This extension never sends a message by itself. You always press Send in
+      Teams. The “Mark Sent” auto-click only clicks the bot's admin button in
+      your Discord tab.
+    </p>
+    <script src="options.js"></script>
+  </body>
+</html>

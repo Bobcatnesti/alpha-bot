@@ -1,0 +1,29 @@
+# Secrets & local config
+.env
+*.db
+*.db-wal
+*.db-shm
+
+# Personal data: uploaded SAIs, browser profiles, databases
+data/
+uploads/
+browser-profile/
+*.png
+*.jpg
+*.jpeg
+*.webp
+
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+dist/
+*.egg-info/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

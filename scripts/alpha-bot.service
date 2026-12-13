@@ -1,0 +1,18 @@
+[Unit]
+Description=Alpha Bot (Discord verification)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Adjust paths/user to your machine. In multi-node mode, replace
+# "alpha-bot" with "alpha-bot-leader" and set NODE_MODE=auto in .env.
+Type=simple
+User=alpha
+WorkingDirectory=/opt/alpha-bot
+ExecStart=/home/alpha/.local/bin/uv run alpha-bot
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,395 @@
+"""Label-anchored SAI extraction over OCR word boxes from either engine.
+
+Engines:
+- Tesseract (primary): tiny binary, TSV word boxes. Preferred when installed.
+- RapidOCR (fallback): PaddleOCR detection/recognition models on ONNX via the
+  `rapidocr-onnxruntime` package (no PaddlePaddle framework). Used when
+  Tesseract is missing or its extraction scores poorly.
+
+Extraction is label-anchored, never coordinate-fixed and never logo-based:
+find label token sequences ("STUDENT", "NAME", …), then take the value tokens
+to their right on the same text line, stopping at the next label or at the
+right-hand column.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import re
+import shutil
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from PIL import Image
+
+from ..config import Config
+from .preprocess import load_image, variants
+from .quality import LEFT_COLUMN_CUTOFF, QualityMetrics, classify, measure_quality
+from .validate import (
+    ValidationResult,
+    normalize_student_number,
+    validate_fields,
+)
+
+# key -> (label token sequence, side) ; side "left" values stop at the right column.
+LABELS: list[tuple[str, tuple[str, ...], str]] = [
+    ("student_name", ("STUDENT", "NAME"), "left"),
+    ("student_number", ("STUDENT", "NUMBER"), "left"),
+    ("school_email", ("MS", "OFFICE"), "left"),
+    ("program", ("PROGRAM", "YEAR", "LEVEL"), "right"),
+    ("school_year_term", ("SCHOOL", "YEAR", "AND", "TERM"), "right"),
+    ("date", ("DATE",), "right"),
+]
+_LABEL_KEYS = {key for key, _, _ in LABELS}
+
+
+class EngineUnavailable(RuntimeError):
+    pass
+
+
+@dataclass
+class WordBox:
+    text: str
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+    conf: float  # 0..100
+
+    @property
+    def cx(self) -> float:
+        return (self.x0 + self.x1) / 2
+
+    @property
+    def cy(self) -> float:
+        return (self.y0 + self.y1) / 2
+
+    @property
+    def height(self) -> float:
+        return max(1.0, self.y1 - self.y0)
+
+
+@dataclass
+class ExtractedSAI:
+    fields: dict[str, str] = field(default_factory=dict)
+    confidences: dict[str, float] = field(default_factory=dict)
+    labels_found: set[str] = field(default_factory=set)
+    engine: str = "none"
+    variant: str = ""
+    score: float = 0.0
+
+
+@dataclass
+class AnalysisResult:
+    extracted: ExtractedSAI
+    validation: ValidationResult
+    metrics: QualityMetrics
+    route: str
+    reasons: list[str]
+    feedback_codes: list[str]
+
+
+def _norm(token: str) -> str:
+    return re.sub(r"[^A-Z0-9/]", "", token.upper())
+
+
+def _tokenize(words: list[WordBox]) -> list[WordBox]:
+    """Split multi-word OCR segments (RapidOCR lines) into single tokens."""
+    out: list[WordBox] = []
+    for w in words:
+        parts = w.text.split()
+        if len(parts) <= 1:
+            out.append(w)
+            continue
+        span = max(1.0, w.x1 - w.x0)
+        step = span / len(parts)
+        for i, part in enumerate(parts):
+            out.append(
+                WordBox(part, w.x0 + i * step, w.y0, w.x0 + (i + 1) * step, w.y1, w.conf)
+            )
+    return out
+
+
+def _cluster_lines(tokens: list[WordBox]) -> list[list[WordBox]]:
+    lines: list[list[WordBox]] = []
+    for tok in sorted(tokens, key=lambda t: (t.cy, t.x0)):
+        placed = False
+        for line in lines:
+            ref = line[0]
+            overlap = min(tok.y1, ref.y1) - max(tok.y0, ref.y0)
+            if overlap > 0.4 * min(tok.height, ref.height) or abs(tok.cy - ref.cy) < 0.6 * ref.height:
+                line.append(tok)
+                placed = True
+                break
+        if not placed:
+            lines.append([tok])
+    for line in lines:
+        line.sort(key=lambda t: t.x0)
+    lines.sort(key=lambda line: line[0].cy)
+    return lines
+
+
+def _find_label_span(tokens: list[WordBox], sequence: tuple[str, ...]) -> tuple[int, int]:
+    """(start, end_exclusive) of the label sequence in this line, or (-1, -1).
+
+    Tolerates a stray "/" token inside the label ("PROGRAM / YEAR LEVEL").
+    """
+    matched = 0
+    start = -1
+    for i, tok in enumerate(tokens):
+        norm = _norm(tok.text)
+        if matched > 0 and norm == "/":
+            continue
+        if matched < len(sequence) and norm == sequence[matched]:
+            if start < 0:
+                start = i
+            matched += 1
+            if matched == len(sequence):
+                return start, i + 1
+        else:
+            matched = 0
+            start = -1
+            if norm == sequence[0]:
+                start = i
+                matched = 1
+                if matched == len(sequence):
+                    return start, i + 1
+    return -1, -1
+
+
+def _find_label(tokens: list[WordBox], sequence: tuple[str, ...]) -> int:
+    return _find_label_span(tokens, sequence)[0]
+
+
+def _label_starts(tokens: list[WordBox]) -> set[int]:
+    starts: set[int] = set()
+    for _, seq, _ in LABELS:
+        idx = _find_label(tokens, seq)
+        if idx >= 0:
+            starts.add(idx)
+    return starts
+
+
+def _clean_value(key: str, tokens: list[WordBox]) -> str:
+    text = " ".join(t.text for t in tokens).strip()
+    text = text.strip(" :,-")
+    if key == "student_number":
+        return normalize_student_number(text)
+    if key == "school_email":
+        return text.lower().replace(" ", "")
+    if key in {"student_name", "program", "school_year_term", "branch"}:
+        return re.sub(r"\s+", " ", text).strip(" ,:")
+    return text
+
+
+def extract_from_words(words: list[WordBox], width: int, height: int) -> ExtractedSAI:
+    """Pure extraction over word boxes (unit-testable without any OCR binary)."""
+    tokens = _tokenize(words)
+    lines = _cluster_lines(tokens)
+    result = ExtractedSAI()
+    right_column_x = width * LEFT_COLUMN_CUTOFF
+
+    for key, sequence, side in LABELS:
+        best: tuple[float, list[WordBox]] | None = None
+        for line in lines:
+            idx, idx_end = _find_label_span(line, sequence)
+            if idx < 0:
+                continue
+            starts = _label_starts(line)
+            value_tokens: list[WordBox] = []
+            for tok in line[idx_end:]:
+                tok_idx = line.index(tok)
+                if tok_idx in starts:
+                    break
+                if side == "left" and tok.x0 >= right_column_x:
+                    break
+                value_tokens.append(tok)
+            if not value_tokens:
+                continue
+            # Prefer the highest occurrence (identity band is at the top);
+            # a DATE deep in the payment schedule should not win.
+            y_rank = line[0].cy / max(1, height)
+            if best is None or y_rank < best[0]:
+                best = (y_rank, value_tokens)
+        if best is not None:
+            value_tokens = best[1]
+            result.fields[key] = _clean_value(key, value_tokens)
+            result.confidences[key] = sum(t.conf for t in value_tokens) / len(value_tokens)
+            result.labels_found.add(key)
+
+    # Branch: tokens after "COLLEGE" on a header line like "STI COLLEGE ORTIGAS-CAINTA".
+    for line in lines:
+        normed = [_norm(t.text) for t in line]
+        if "COLLEGE" in normed:
+            idx = normed.index("COLLEGE")
+            rest = line[idx + 1 :]
+            if rest:
+                branch = _clean_value("branch", rest)
+                if branch:
+                    result.fields["branch"] = branch.title()
+                    break
+    return result
+
+
+# --- engines -------------------------------------------------------------
+
+_RAPID_ENGINE = None
+
+
+def tesseract_available(cfg: Config) -> bool:
+    cmd = cfg.tesseract_cmd or "tesseract"
+    return shutil.which(cmd) is not None or Path(cmd).exists()
+
+
+def rapid_available() -> bool:
+    try:
+        return importlib.util.find_spec("rapidocr_onnxruntime") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _tesseract_words(image: Image.Image, cfg: Config) -> list[WordBox]:
+    try:
+        import pytesseract
+    except ImportError as exc:  # pragma: no cover
+        raise EngineUnavailable("pytesseract not installed") from exc
+    if cfg.tesseract_cmd:
+        pytesseract.pytesseract.tesseract_cmd = cfg.tesseract_cmd
+    try:
+        data = pytesseract.image_to_data(image, config="--psm 6", output_type=pytesseract.Output.DICT)
+    except pytesseract.TesseractNotFoundError as exc:
+        raise EngineUnavailable("tesseract binary not found") from exc
+    words: list[WordBox] = []
+    for i, text in enumerate(data.get("text", [])):
+        text = (text or "").strip()
+        if not text:
+            continue
+        try:
+            conf = float(data["conf"][i])
+        except (KeyError, TypeError, ValueError):
+            conf = -1.0
+        if conf < 0:
+            conf = 0.0
+        x, y, w, h = (data["left"][i], data["top"][i], data["width"][i], data["height"][i])
+        words.append(WordBox(text, float(x), float(y), float(x + w), float(y + h), conf))
+    return words
+
+
+def _rapid_words(image: Image.Image) -> list[WordBox]:
+    global _RAPID_ENGINE
+    if _RAPID_ENGINE is None:
+        try:
+            from rapidocr_onnxruntime import RapidOCR
+        except ImportError as exc:
+            raise EngineUnavailable("rapidocr-onnxruntime not installed") from exc
+        _RAPID_ENGINE = RapidOCR()
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+        tmp = tf.name
+    try:
+        image.save(tmp)
+        result, _elapse = _RAPID_ENGINE(tmp)
+    except EngineUnavailable:
+        raise
+    except Exception as exc:  # engine runtime failures degrade gracefully
+        raise EngineUnavailable(str(exc)) from exc
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+    words: list[WordBox] = []
+    for entry in result or []:
+        box, text, score = entry[0], str(entry[1]), float(entry[2])
+        xs = [p[0] for p in box]
+        ys = [p[1] for p in box]
+        words.append(
+            WordBox(text, float(min(xs)), float(min(ys)), float(max(xs)), float(max(ys)), score * 100)
+        )
+    return words
+
+
+def _engine_words(engine: str, image: Image.Image, cfg: Config) -> list[WordBox]:
+    if engine == "tesseract":
+        return _tesseract_words(image, cfg)
+    if engine == "rapid":
+        return _rapid_words(image)
+    raise EngineUnavailable(f"unknown engine {engine!r}")
+
+
+def _engine_order(cfg: Config) -> list[str]:
+    avail_t = tesseract_available(cfg)
+    avail_r = rapid_available()
+    if cfg.ocr_engine == "tesseract":
+        return ["tesseract"] if avail_t else []
+    if cfg.ocr_engine == "rapid":
+        return ["rapid"] if avail_r else []
+    order: list[str] = []
+    if avail_t:
+        order.append("tesseract")
+    if avail_r:
+        order.append("rapid")
+    return order
+
+
+def _score(extracted: ExtractedSAI, cfg: Config) -> float:
+    validation = validate_fields(extracted.fields, cfg.domain_whitelist)
+    avg_conf = (
+        sum(extracted.confidences.values()) / len(extracted.confidences)
+        if extracted.confidences
+        else 0.0
+    )
+    return (
+        len(extracted.labels_found & _LABEL_KEYS) * 20
+        + len(validation.valid_required) * 15
+        + avg_conf * 0.3
+    )
+
+
+def _acceptable(extracted: ExtractedSAI, cfg: Config) -> bool:
+    validation = validate_fields(extracted.fields, cfg.domain_whitelist)
+    return len(extracted.labels_found & _LABEL_KEYS) >= 5 and validation.required_ok
+
+
+def extract_sai_sync(image_path: str | Path, cfg: Config) -> ExtractedSAI:
+    """Run engines over preprocess variants; return the best-scoring extraction."""
+    image = load_image(image_path)
+    engines = _engine_order(cfg)
+    if not engines:
+        return ExtractedSAI(engine="none")
+    var_list = variants(image)
+    best: ExtractedSAI | None = None
+    for engine in engines:
+        for name, variant in var_list:
+            try:
+                words = _engine_words(engine, variant, cfg)
+            except EngineUnavailable:
+                break  # engine unusable; move to the next engine
+            extracted = extract_from_words(words, variant.width, variant.height)
+            extracted.engine = engine
+            extracted.variant = name
+            extracted.score = _score(extracted, cfg)
+            if best is None or extracted.score > best.score:
+                best = extracted
+            if _acceptable(extracted, cfg) and name == "base":
+                return extracted
+        if best is not None and _acceptable(best, cfg):
+            return best
+    return best or ExtractedSAI(engine="none")
+
+
+def analyze_sai(image_path: str | Path, cfg: Config) -> AnalysisResult:
+    """Full pipeline: quality metrics + extraction + validation + routing."""
+    image = load_image(image_path)
+    metrics = measure_quality(image)
+    extracted = extract_sai_sync(image_path, cfg)
+    validation = validate_fields(extracted.fields, cfg.domain_whitelist)
+    decision = classify(
+        extracted.labels_found, validation, extracted.confidences, metrics,
+        min_confidence=cfg.ocr_min_field_confidence,
+    )
+    return AnalysisResult(
+        extracted=extracted,
+        validation=validation,
+        metrics=metrics,
+        route=decision.route,
+        reasons=decision.reasons,
+        feedback_codes=decision.feedback_codes,
+    )
