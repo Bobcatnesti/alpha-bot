@@ -55,8 +55,17 @@ Administrators are members holding Discord's **Administrator permission**
 `guild_permissions.administrator`, never a role. Hierarchy: bot role above
 both, then Verified > Unverified.
 
+**Unverified lockout (hard rule):** Unverified members cannot see or post in
+the server — every text/voice channel gets an Unverified overwrite denying
+View/Send/Read-History/Connect, with Verified explicitly allowed instead.
+Exactly one exception: `#verify-here` is *viewable* by Unverified with Send
+denied, so the Start button (an interaction, not a message) still works while
+they can read nothing else and discuss nothing. `alpha!setup` applies these
+overwrites to all channels; the Unverified role itself should also be created
+with no View/Send permissions and Verified with View/Send/Read/Connect granted.
+
 **Channels:**
-- `#verify-here` — instructions + **Start Verification** button (visible to Unverified).
+- `#verify-here` — instructions + **Start Verification** button (the only channel Unverified can view; Send denied).
 - `#admin-reviews` — OCR review posts (administrators + bot only, via channel overwrites).
 - `#admin-code-tasks` — code-sending tasks (administrators + bot only; may merge with reviews).
 - `#audit-log` — every state change (administrators + bot only).

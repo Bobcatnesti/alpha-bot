@@ -51,6 +51,10 @@ uv sync --extra rapid
 1. Create exactly two roles: `Verified` (above) and `Unverified` (below).
    There is **no Admin role** — admins are members with Discord's
    Administrator permission (server owner). Move the **bot's role above** both.
+   Give `Unverified` no View/Send permissions and `Verified` View/Send/Read
+   History/Connect. `alpha!setup` then applies per-channel overwrites:
+   Unverified is denied view/send/read/connect everywhere **except**
+   `#verify-here`, which they can view (Send denied — the button still works).
 2. Channels: `#verify-here` (visible to Unverified), `#admin-reviews`,
    `#admin-code-tasks`, `#audit-log` (last three: administrators + bot only).
 3. Invite the bot with: Manage Roles, Manage Channels, Send Messages, Embed Links,

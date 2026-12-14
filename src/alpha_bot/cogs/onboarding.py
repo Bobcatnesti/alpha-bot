@@ -139,11 +139,63 @@ class Onboarding(commands.Cog):
         self.bot = bot
 
     # -- setup ------------------------------------------------------------
+    async def _enforce_unverified_lockout(self, ctx: commands.Context) -> tuple[int, int]:
+        """Unverified members: deny view/send/read everywhere except the
+        verify channel, which they may view (button works) but not post in.
+        Verified members are explicitly allowed in normal channels.
+        Administrators bypass overwrites in Discord, so admins are unaffected.
+        """
+        guild = ctx.guild
+        assert guild is not None
+        cfg = self.bot.config
+        unverified = guild.get_role(cfg.unverified_role_id) if cfg.unverified_role_id else None
+        verified = guild.get_role(cfg.verified_role_id) if cfg.verified_role_id else None
+        if unverified is None:
+            await ctx.reply("UNVERIFIED_ROLE_ID is not set/found — skipping lockout. Set the IDs in .env and re-run.")
+            return (0, 0)
+        verify_channel_id = cfg.verify_channel_id or ctx.channel.id
+        applied = 0
+        failed = 0
+        channels = [c for c in guild.channels if isinstance(c, (discord.TextChannel, discord.VoiceChannel))]
+        for channel in channels:
+            is_verify = channel.id == verify_channel_id
+            if is_verify:
+                overwrite = discord.PermissionOverwrite(
+                    view_channel=True, send_messages=False, read_message_history=True,
+                    add_reactions=False, create_threads=False, send_tts_messages=False, connect=False,
+                )
+            else:
+                overwrite = discord.PermissionOverwrite(
+                    view_channel=False, send_messages=False, read_message_history=False,
+                    add_reactions=False, create_threads=False, send_tts_messages=False, connect=False,
+                )
+            try:
+                await channel.set_permissions(unverified, overwrite=overwrite, reason="Alpha unverified lockout")
+                applied += 1
+            except discord.HTTPException as exc:
+                failed += 1
+                log.warning("lockout overwrite failed for #%s: %s", channel.name, exc)
+            if verified is not None:
+                v_overwrite = discord.PermissionOverwrite(
+                    view_channel=True, send_messages=True, read_message_history=True, connect=True,
+                )
+                try:
+                    await channel.set_permissions(verified, overwrite=v_overwrite, reason="Alpha verified access")
+                except discord.HTTPException as exc:
+                    log.warning("verified overwrite failed for #%s: %s", channel.name, exc)
+        return (applied, failed)
+
     @commands.command(name="setup")
     async def setup_cmd(self, ctx: commands.Context) -> None:
         if ctx.guild is None or not common.is_admin(ctx.author, self.bot):
             await ctx.reply("Admins only, in a server channel.")
             return
+        applied, failed = await self._enforce_unverified_lockout(ctx)
+        if applied:
+            await ctx.send(
+                f"🔒 Unverified lockout applied to {applied} channel(s)"
+                + (f" ({failed} failed — check bot Manage Channels permission)." if failed else ".")
+            )
         embed = discord.Embed(
             title="New here? Verify to enter",
             description=(
