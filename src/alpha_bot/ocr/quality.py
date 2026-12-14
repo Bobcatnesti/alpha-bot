@@ -47,8 +47,10 @@ FEEDBACK: dict[str, str] = {
     "TOO_DARK": "The photo is too dark. Take it in brighter, even light and avoid shadows.",
     "GLARE": "Part of the photo is washed out by glare. Tilt the paper slightly and avoid direct light/flash.",
     "RECEIPT_COVERING": (
-        "Part of the top fields looks covered (stapled receipt?). Unfold or flatten "
-        "it so the name, number, and email lines below the header are fully visible."
+        "The stapled payment receipt covers the top fields (it's stapled at the "
+        "STI logo, top-left, and covers a third to half of the page when flat). "
+        "Flip/fold it over behind the invoice page — don't remove the staple — "
+        "so the Student Name, Number, and MS Office lines are fully visible."
     ),
     "UNREADABLE": (
         "I couldn't read that photo well enough. Please retake it following the "
@@ -65,6 +67,9 @@ class QualityMetrics:
     highlight_pct: float = 0.0
     shadow_pct: float = 0.0
     sharpness: float = 0.0
+    # % of the top-left quadrant covered by light non-cyan paper (the stapled
+    # payment receipt, which sits over the logo corner until flipped behind).
+    top_left_receipt_pct: float = 0.0
 
     @property
     def severe_blur(self) -> bool:
@@ -97,6 +102,17 @@ def measure_quality(image: Image.Image) -> QualityMetrics:
     highlight_pct = sum(hist[245:]) / total * 100
     edges = small.filter(ImageFilter.FIND_EDGES)
     sharpness = ImageStat.Stat(edges).mean[0]
+    # Receipt occlusion: light pixels in the top-left quadrant that are NOT
+    # the cyan SAI paper tint (receipt paper is white/beige: R-B near/above 0,
+    # vs cyan paper R-B << 0). Dark logo/text pixels are excluded by brightness.
+    rgb_small = image.convert("RGB")
+    rgb_small.thumbnail((900, 900))
+    quad_w, quad_h = int(rgb_small.width * 0.45), int(rgb_small.height * 0.55)
+    quad = rgb_small.crop((0, 0, quad_w, quad_h)).resize((90, 110))
+    receipt_px = sum(
+        1 for r, g, b in quad.getdata() if (r - b) > -5 and (r + g + b) // 3 > 90
+    )
+    receipt_pct = receipt_px / max(1, quad.width * quad.height) * 100
     return QualityMetrics(
         width=image.width,
         height=image.height,
@@ -104,6 +120,7 @@ def measure_quality(image: Image.Image) -> QualityMetrics:
         highlight_pct=highlight_pct,
         shadow_pct=shadow_pct,
         sharpness=sharpness,
+        top_left_receipt_pct=receipt_pct,
     )
 
 
@@ -163,6 +180,10 @@ def classify(
     # genuinely cropped off -> bounce. In a dirty photo OCR may simply have
     # slightly missed those labels -> let a human look at the image.
     if not identity:
+        # Stapled receipt laid flat over the identity band (top-left occlusion):
+        # a human can't read covered fields either — bounce with flip guidance.
+        if metrics.top_left_receipt_pct >= 30:
+            return RouteDecision("unusable", ["receipt_covering"], ["RECEIPT_COVERING"])
         if metrics.severe_quality_issue:
             reasons = [f"missing:{','.join(missing_top)}"]
             if q_code:
@@ -183,6 +204,7 @@ def classify(
         and validation.required_ok
         and not low_confidence
         and not metrics.severe_quality_issue
+        and metrics.top_left_receipt_pct < 30
         and validation.crosscheck is not False
     ):
         return RouteDecision("standard", [], [])
@@ -204,4 +226,6 @@ def classify(
         reasons.append("email_number_mismatch")
     if q_code:
         reasons.append(f"quality:{q_code}")
+    if metrics.top_left_receipt_pct >= 30:
+        reasons.append("quality:RECEIPT_COVERING")
     return RouteDecision("assisted", reasons, [])

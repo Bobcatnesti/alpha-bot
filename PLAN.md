@@ -268,7 +268,7 @@ alone is acceptable (also keeps payment details out of the upload).
 | Blurry / too far | Sharpness (edge energy on grayscale) below threshold |
 | Dark / glare / shadow | Brightness mean + clipped highlight/shadow % |
 | Rotated / skewed | EXIF → Tesseract OSD → rotation-scan fallback (§7.4) |
-| Receipt covering fields | Labels found, their value band empty/obscured |
+| Receipt covering fields | Stapled at the STI-logo corner (top-left); left flat it covers ~⅓–½ of the page. Detected via top-left light-non-cyan occlusion %; guidance is always *flip/fold it behind the page* (never remove the staple) |
 | Garbled values | Low per-field confidence / validator failure (`O` vs `0`, …) |
 
 All thresholds are config, calibrated in Milestone 2 with consented good/bad samples.

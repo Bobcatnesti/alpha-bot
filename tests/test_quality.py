@@ -72,6 +72,25 @@ def test_wrong_email_domain_is_assisted_not_bounced():
     assert any("school_email" in r for r in decision.reasons)
 
 
+def test_receipt_covering_identity_bounces_with_flip_guidance():
+    # Receipt left flat over the top-left identity band: right-column labels
+    # still read, identity labels gone, occlusion metric high -> 🔴 receipt.
+    metrics = good_metrics()
+    metrics.top_left_receipt_pct = 55.0
+    fields = {"program": "BSIT, 1st Year", "school_year_term": "2025-2026, 1st Term"}
+    decision = route(fields, {"program", "school_year_term", "date"}, metrics, conf={})
+    assert decision.route == "unusable"
+    assert "RECEIPT_COVERING" in decision.feedback_codes
+
+
+def test_receipt_partial_cover_assisted_not_standard():
+    metrics = good_metrics()
+    metrics.top_left_receipt_pct = 55.0
+    decision = route(GOOD_FIELDS, ALL_LABELS, metrics)
+    assert decision.route == "assisted"
+    assert "quality:RECEIPT_COVERING" in decision.reasons
+
+
 def test_email_number_mismatch_flagged():
     fields = dict(GOOD_FIELDS, school_email="delacruz.999999@ortigas-cainta.sti.edu.ph")
     decision = route(fields, ALL_LABELS, good_metrics())

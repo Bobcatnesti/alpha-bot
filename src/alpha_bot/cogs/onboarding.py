@@ -37,8 +37,9 @@ def instructions_embed() -> discord.Embed:
             "Include the whole top section: STI header, Student Name, Student Number, "
             "MS Office email, Program/Year, School Year & Term. The lower half "
             "(fees/schedule/signature) is not required.\n\n"
-            "Tips: paper flat • even light, no shadows • corners aligned • unfold the "
-            "stapled receipt so it doesn't cover the top lines."
+            "Tips: paper flat • even light, no shadows • corners aligned • **flip the "
+            "stapled receipt over behind the page** (it's stapled at the top-left logo "
+            "and covers a third to half of the page when left flat — don't remove the staple)."
         ),
         color=discord.Color.brand_green(),
     )

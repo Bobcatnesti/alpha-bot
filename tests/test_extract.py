@@ -1,6 +1,14 @@
 """Label-anchored extraction over synthetic word boxes (no OCR binary needed)."""
 
-from alpha_bot.ocr.extract import WordBox, extract_from_words
+from types import SimpleNamespace
+
+from alpha_bot.ocr.extract import (
+    WordBox,
+    ExtractedSAI,
+    _merge_candidates,
+    _snap_email_domain,
+    extract_from_words,
+)
 
 W, H = 2600, 2800
 
@@ -55,3 +63,56 @@ def test_empty_words():
     result = extract_from_words([], W, H)
     assert result.fields == {}
     assert result.labels_found == set()
+
+
+def test_student_number_confusable_correction():
+    words = synthetic_words()
+    # Corrupt the student-number token with common OCR digit confusions.
+    for w in words:
+        if w.text == "02000123456":
+            w.text = "O2OOOI23456"
+    result = extract_from_words(words, W, H)
+    assert result.fields["student_number"] == "02000123456"
+
+
+def test_email_domain_snap():
+    cfg = SimpleNamespace(domain_whitelist=["sti.edu.ph"])
+    assert _snap_email_domain("delacruz.123456@ortigas-cainta.sti.edu,ph", cfg) == (
+        "delacruz.123456@ortigascainta.sti.edu.ph"
+    )
+    # A valid domain is untouched.
+    assert _snap_email_domain("delacruz.123456@cubao.sti.edu.ph", cfg) == "delacruz.123456@cubao.sti.edu.ph"
+
+
+def test_ensemble_merge_picks_valid_per_field():
+    cfg = SimpleNamespace(domain_whitelist=["sti.edu.ph"])
+    cand_a = ExtractedSAI(
+        fields={
+            "student_name": "DELA CRUZ, JUAN D.",
+            "student_number": "02000123456",
+            "school_email": "not-an-email",
+            "branch": "Cubao",
+        },
+        confidences={"student_name": 95.0, "student_number": 90.0, "school_email": 40.0},
+        labels_found={"student_name", "student_number", "school_email"},
+        engine="tesseract", variant="base", score=50.0,
+    )
+    cand_b = ExtractedSAI(
+        fields={
+            "student_name": "DELA CRUZ, JUAN",
+            "school_email": "delacruz.123456@cubao.sti.edu.ph",
+            "branch": "Cubao",
+        },
+        confidences={"student_name": 60.0, "school_email": 97.0},
+        labels_found={"student_name", "school_email"},
+        engine="rapid", variant="equalize", score=60.0,
+    )
+    merged = _merge_candidates([cand_a, cand_b], cfg)
+    # Valid email from B beats A's invalid one despite lower candidate score.
+    assert merged.fields["school_email"] == "delacruz.123456@cubao.sti.edu.ph"
+    # Higher-confidence valid name from A wins.
+    assert merged.fields["student_name"] == "DELA CRUZ, JUAN D."
+    assert merged.fields["student_number"] == "02000123456"
+    assert merged.fields["branch"] == "Cubao"
+    assert merged.labels_found == {"student_name", "student_number", "school_email"}
+    assert merged.engine == "ensemble"

@@ -70,9 +70,12 @@ def make_guide_image(path: Path) -> Path:
         return path
     from PIL import Image, ImageDraw
 
-    width, height = 1200, 760
+    width, height = 1200, 800
     img = Image.new("RGB", (width, height), (200, 235, 225))
     draw = ImageDraw.Draw(img)
+    # Stapled receipt flipped BEHIND the page (beige flap peeking out top-left)
+    draw.polygon([(30, 15), (620, 15), (520, 210), (30, 300)], fill=(238, 230, 205), outline=(150, 140, 110))
+    draw.ellipse([95, 55, 119, 79], outline=(120, 120, 120), width=3)  # staple
     # Fake invoice sheet
     draw.rectangle([80, 40, 1120, 720], fill=(240, 255, 250), outline=(60, 90, 80), width=4)
     draw.text((110, 60), "STI COLLEGE [BRANCH] — STUDENT ASSESSMENT INVOICE", fill=(20, 40, 30))
@@ -88,8 +91,10 @@ def make_guide_image(path: Path) -> Path:
     # Required area highlight (the identity band)
     draw.rectangle([95, 95, 1105, 300], outline=(220, 40, 40), width=6)
     draw.text((110, 315), "INCLUDE THIS WHOLE TOP SECTION IN YOUR PHOTO", fill=(220, 40, 40))
-    draw.text((110, 350), "Flat paper - even light - corners aligned - receipt flap not covering the lines above.", fill=(60, 60, 60))
-    draw.text((110, 390), "The lower half (fees / schedule / signature) is NOT required.", fill=(60, 60, 60))
+    draw.text((110, 350), "Flat paper - even light - corners aligned.", fill=(60, 60, 60))
+    draw.text((110, 382), "FLIP the stapled receipt BEHIND the page (don't remove the staple).", fill=(60, 60, 60))
+    draw.text((110, 414), "Left flat it covers 1/3 to 1/2 of the page, incl. the name/number lines.", fill=(60, 60, 60))
+    draw.text((110, 470), "The lower half (fees / schedule / signature) is NOT required.", fill=(60, 60, 60))
     path.parent.mkdir(parents=True, exist_ok=True)
     img.save(path)
     return path

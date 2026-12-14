@@ -175,7 +175,14 @@ def _clean_value(key: str, tokens: list[WordBox]) -> str:
     text = " ".join(t.text for t in tokens).strip()
     text = text.strip(" :,-")
     if key == "student_number":
-        return normalize_student_number(text)
+        cleaned = normalize_student_number(text)
+        # Auto-correct common OCR digit confusions in an all-digits field.
+        translated = cleaned.translate(
+            str.maketrans({"O": "0", "Q": "0", "o": "0", "I": "1", "l": "1", "|": "1",
+                           "Z": "2", "z": "2", "S": "5", "s": "5", "B": "8"})
+        )
+        digits_only = re.sub(r"[^0-9]", "", translated)
+        return digits_only if digits_only else cleaned
     if key == "school_email":
         return text.lower().replace(" ", "")
     if key in {"student_name", "program", "school_year_term", "branch"}:
@@ -348,31 +355,143 @@ def _acceptable(extracted: ExtractedSAI, cfg: Config) -> bool:
     return len(extracted.labels_found & _LABEL_KEYS) >= 5 and validation.required_ok
 
 
+def _snap_email_domain(email: str, cfg: Config) -> str:
+    """Snap a near-miss domain onto the whitelist storage (e.g. commas/dashes
+    OCR'd instead of dots), only when the compact domain unambiguously ends
+    with a whitelisted suffix."""
+    if "@" not in email:
+        return email
+    local, domain = email.rsplit("@", 1)
+    domain = domain.strip().lower()
+    if any(domain == allowed or domain.endswith("." + allowed) for allowed in cfg.domain_whitelist):
+        return email
+    compact = re.sub(r"[^a-z0-9]", "", domain)
+    for allowed in cfg.domain_whitelist:
+        compact_allowed = re.sub(r"[^a-z0-9]", "", allowed)
+        if compact.endswith(compact_allowed) and len(compact) > len(compact_allowed):
+            prefix = compact[: -len(compact_allowed)]
+            return f"{local}@{prefix}.{allowed}"
+        if compact == compact_allowed:
+            return f"{local}@{allowed}"
+    return email
+
+
+def _apply_corrections(extracted: ExtractedSAI, cfg: Config) -> None:
+    email = extracted.fields.get("school_email")
+    if email:
+        extracted.fields["school_email"] = _snap_email_domain(email, cfg)
+
+
+def _field_is_valid(key: str, value: str, cfg: Config) -> bool:
+    if not value:
+        return False
+    if key == "branch":
+        return True
+    validation = validate_fields({key: value}, cfg.domain_whitelist)
+    return bool(validation.validity.get(key))
+
+
+def _merge_candidates(candidates: list[ExtractedSAI], cfg: Config) -> ExtractedSAI:
+    """Per-field ensemble: best value per field across all OCR attempts.
+
+    Ranking per field: validates > confidence > overall candidate score.
+    Branch uses majority vote (ties -> highest-scoring candidate's branch).
+    """
+    merged = ExtractedSAI(engine="ensemble", variant="merged")
+    if not candidates:
+        return merged
+    keys = [key for key, _, _ in LABELS]
+    for key in keys:
+        options = [c for c in candidates if c.fields.get(key)]
+        if not options:
+            continue
+        best = max(
+            options,
+            key=lambda c: (
+                _field_is_valid(key, c.fields[key], cfg),
+                c.confidences.get(key, 0.0),
+                c.score,
+            ),
+        )
+        merged.fields[key] = best.fields[key]
+        if key in best.confidences:
+            merged.confidences[key] = best.confidences[key]
+        merged.labels_found.add(key)
+    branches = [c.fields["branch"] for c in candidates if c.fields.get("branch")]
+    if branches:
+        counts: dict[str, int] = {}
+        for b in branches:
+            counts[b] = counts.get(b, 0) + 1
+        top = max(counts.values())
+        winners = [b for b, n in counts.items() if n == top]
+        merged.fields["branch"] = max(
+            (c for c in candidates if c.fields.get("branch") in winners),
+            key=lambda c: c.score,
+        ).fields["branch"]
+    merged.score = _score(merged, cfg)
+    return merged
+
+
 def extract_sai_sync(image_path: str | Path, cfg: Config) -> ExtractedSAI:
-    """Run engines over preprocess variants; return the best-scoring extraction."""
+    """Automated rescue pipeline (see PLAN.md §7):
+
+    clean pass (base, each engine) -> rescue variants per engine ->
+    second-engine rescue -> per-field ensemble merge. Returns as soon as any
+    single candidate is acceptable; dirty photos that never become acceptable
+    still return the merged best-effort extraction for the admin queue.
+    """
     image = load_image(image_path)
     engines = _engine_order(cfg)
     if not engines:
         return ExtractedSAI(engine="none")
     var_list = variants(image)
-    best: ExtractedSAI | None = None
+    var_dict = dict(var_list)
+    candidates: list[ExtractedSAI] = []
+    dead_engines: set[str] = set()
+
+    def attempt(engine: str, variant_name: str) -> ExtractedSAI | None:
+        if engine in dead_engines or variant_name not in var_dict:
+            return None
+        variant = var_dict[variant_name]
+        try:
+            words = _engine_words(engine, variant, cfg)
+        except EngineUnavailable:
+            dead_engines.add(engine)
+            return None
+        extracted = extract_from_words(words, variant.width, variant.height)
+        extracted.engine = engine
+        extracted.variant = variant_name
+        _apply_corrections(extracted, cfg)
+        extracted.score = _score(extracted, cfg)
+        candidates.append(extracted)
+        return extracted
+
+    def variants_for(engine: str) -> list[str]:
+        names = [name for name, _ in var_list]
+        if engine == "rapid":
+            # RapidOCR's detector handles small rotations natively; skip the
+            # ±5°/±10° deskews, keep quarter-turns for sideways/upside-down.
+            names = [n for n in names if not (n.startswith("rot+") or n.startswith("rot-"))]
+        return names
+
+    # Stage 1: clean pass — base variant on every available engine.
     for engine in engines:
-        for name, variant in var_list:
-            try:
-                words = _engine_words(engine, variant, cfg)
-            except EngineUnavailable:
-                break  # engine unusable; move to the next engine
-            extracted = extract_from_words(words, variant.width, variant.height)
-            extracted.engine = engine
-            extracted.variant = name
-            extracted.score = _score(extracted, cfg)
-            if best is None or extracted.score > best.score:
-                best = extracted
-            if _acceptable(extracted, cfg) and name == "base":
-                return extracted
-        if best is not None and _acceptable(best, cfg):
-            return best
-    return best or ExtractedSAI(engine="none")
+        got = attempt(engine, "base")
+        if got is not None and _acceptable(got, cfg):
+            return got
+
+    # Stage 2/3: rescue variants, first engine then the fallback engine.
+    for engine in engines:
+        for name in variants_for(engine):
+            if name == "base":
+                continue
+            got = attempt(engine, name)
+            if got is not None and _acceptable(got, cfg):
+                return got
+
+    if candidates:
+        return _merge_candidates(candidates, cfg)
+    return ExtractedSAI(engine="none")
 
 
 def analyze_sai(image_path: str | Path, cfg: Config) -> AnalysisResult:

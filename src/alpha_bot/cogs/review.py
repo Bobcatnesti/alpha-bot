@@ -31,7 +31,7 @@ REJECT_PRESETS = {
     "BLURRY": "We couldn't read your photo because it's blurry. Please retake it closer and in focus.",
     "CROPPED": "The top of your invoice is cut off in the photo. Please include the header and top fields.",
     "WRONG_DOCUMENT": "That doesn't look like a Student Assessment Invoice. Please send a photo of the invoice paper.",
-    "RECEIPT_COVERING": "Part of the top fields is covered by the stapled receipt. Please flatten it so the lines are visible.",
+    "RECEIPT_COVERING": "The stapled receipt covers the top fields. Please flip/fold it over behind the page (don't remove the staple) so the name, number, and email lines are visible.",
     "GLARE": "There's too much glare/shadow to read. Please retake in even light.",
     "UNREADABLE": "We couldn't read your photo. Please retake it following the photo guide.",
 }
