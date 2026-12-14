@@ -22,7 +22,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 
-W, H = 1800, 2200
+W, H = 1700, 2200  # letter-portrait ratio, matching the reference SAI scan
 BG = (206, 239, 233)
 INK = (25, 35, 40)
 
@@ -95,18 +95,53 @@ def make_identities(count: int) -> list[dict]:
 
 
 def make_sai(ident: dict) -> Image.Image:
+    """Near-1:1 layout replica of the reference Student Assessment Invoice.
+
+    Zone positions/sizes are proportional to the sample scan. Every value is
+    fake and driven by `ident` (+ a deterministic per-student RNG for amounts,
+    courses and dates). A diagonal SYNTHETIC watermark and the footer line
+    mark it as test data — layout-faithful for OCR, never a passable real doc.
+    """
+    rng = random.Random(int(ident["student_number"][-6:]) + len(ident["student_name"]))
+    prog_code = ident["program"].split(",")[0].strip()
+
+    def X(f: float) -> int:
+        return int(W * f)
+
+    def Y(f: float) -> int:
+        return int(H * f)
+
+    f_title = font(True, int(W * 0.018))
+    f_sub = font(False, int(W * 0.014))
+    f_label = font(True, int(W * 0.0125))
+    f_value = font(False, int(W * 0.014))
+    f_small = font(False, int(W * 0.0106))
+    f_band = font(True, int(W * 0.0155))
+    f_tiny = font(False, int(W * 0.0105))
+
     img = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(img)
-    # Header
-    d.rectangle([50, 45, 380, 185], fill=(92, 112, 124))
-    d.text((75, 85), "STI", font=font(True, 72), fill=(235, 245, 240))
-    d.text((410, 50), "STI EDUCATION SERVICES GROUP, INC.", font=font(True, 36), fill=INK)
-    d.text((410, 95), f"STI COLLEGE {ident['branch']}", font=font(True, 36), fill=INK)
-    d.text((410, 140), "SAMPLE AVENUE EXTENSION, CITY, 1900 RIZAL", font=font(False, 26), fill=INK)
-    d.rectangle([1330, 45, 1750, 115], fill=(15, 15, 15))
-    d.text((1370, 70), "STUDENT ASSESSMENT INVOICE", font=font(False, 27), fill=(255, 255, 255))
-    d.line([50, 205, 1750, 205], fill=INK, width=4)
+    # Gentle vertical tint gradient like the scanned cyan paper.
+    for yy in range(H):
+        t = yy / H
+        d.line([(0, yy), (W, yy)], fill=(int(214 - 16 * t), int(242 - 9 * t), int(235 - 9 * t)))
 
+    # --- header -----------------------------------------------------------
+    d.rectangle([X(0.115), Y(0.047), X(0.225), Y(0.095)], fill=(94, 110, 122))
+    d.ellipse([X(0.122), Y(0.054), X(0.162), Y(0.088)], outline=(235, 245, 240), width=3)
+    d.text((X(0.166), Y(0.058)), "STI", font=font(True, int(W * 0.032)), fill=(235, 245, 240))
+    d.text((X(0.235), Y(0.050)), "STI EDUCATION SERVICES GROUP, INC.", font=f_title, fill=INK)
+    d.text((X(0.235), Y(0.064)), f"STI COLLEGE {ident['branch']}", font=f_title, fill=INK)
+    d.text((X(0.235), Y(0.078)), "SAMPLE ACADEMIC CENTER, SAMPLE AVENUE, CITY, 1900 RIZAL", font=f_sub, fill=INK)
+    d.text((X(0.235), Y(0.0865)), "TEL. NO. 0000000000    VAT REG TIN 000-000-000-000", font=f_sub, fill=INK)
+    d.rectangle([X(0.665), Y(0.052), X(0.875), Y(0.083)], fill=(12, 12, 12))
+    d.text((X(0.770), Y(0.0675)), "STUDENT ASSESSMENT INVOICE", font=font(False, int(W * 0.012)),
+           fill=(255, 255, 255), anchor="mm")
+    invoice_no = f"{rng.randint(1000, 9999)}"
+    d.text((X(0.875), Y(0.088)), invoice_no, font=f_label, fill=INK, anchor="rm")
+    d.line([X(0.115), Y(0.098), X(0.875), Y(0.098)], fill=INK, width=3)
+
+    # --- identity band (the zones OCR reads) ------------------------------
     left = [
         ("STUDENT NAME:", ident["student_name"]),
         ("STUDENT NUMBER:", ident["student_number"]),
@@ -119,66 +154,175 @@ def make_sai(ident: dict) -> Image.Image:
         ("DATE:", ident["date"]),
         ("PASSWORD:", ident["password_fake"]),
     ]
-    for i, (label, value) in enumerate(left):
-        y = 240 + i * 62
-        d.text((60, y), label, font=font(True, 27), fill=INK)
-        d.text((380, y), value, font=font(False, 28), fill=INK)
-    for i, (label, value) in enumerate(right):
-        y = 240 + i * 62
-        d.text((1040, y), label, font=font(True, 25), fill=INK)
-        d.text((1390, y), value, font=font(False, 27), fill=INK)
+    for i, ((llabel, lval), (rlabel, rval)) in enumerate(zip(left, right)):
+        y = Y(0.106 + i * 0.0108)
+        d.text((X(0.118), y), llabel, font=f_label, fill=INK)
+        email_font = font(False, int(W * 0.012)) if llabel == "MS OFFICE:" else f_value
+        d.text((X(0.255), y), lval, font=email_font, fill=INK)
+        d.text((X(0.560), y), rlabel, font=font(True, int(W * 0.011)), fill=INK)
+        d.text((X(0.725), y), rval, font=f_value, fill=INK)
 
-    def band(y, title):
-        d.rectangle([50, y, 1750, y + 44], fill=(15, 15, 15))
-        d.text((800, y + 8), title, font=font(True, 28), fill=(255, 255, 255))
+    def money(v: float) -> str:
+        return f"{v:,.2f}"
 
-    band(540, "PARTICULARS")
-    items = ["REGISTRATION FEE", "TUITION FEE", "OTHER SCHOOL FEE", "MISCELLANEOUS FEE", "COURSE FEE"]
-    amounts = ["754.00", "21,930.00", "8,313.00", "2,295.00", "0.00"]
-    for i, (item, amt) in enumerate(zip(items, amounts)):
-        y = 600 + i * 36
-        d.text((60, y), f"{ident['branch']}- SAMPLE- {item}", font=font(False, 25), fill=INK)
-        d.text((1580, y), amt, font=font(False, 25), fill=INK)
-    d.text((1050, 800), "VAT EXEMPT SALES", font=font(False, 25), fill=INK)
-    d.text((1580, 800), "33,292.00", font=font(False, 25), fill=INK)
-    d.text((1050, 840), "NET BALANCE", font=font(True, 25), fill=INK)
-    d.text((1580, 840), "33,292.00", font=font(True, 25), fill=INK)
+    def band(y0: float, y1: float, left_title: str, right_title: str | None = None):
+        d.rectangle([X(0.115), Y(y0), X(0.875), Y(y1)], fill=(12, 12, 12))
+        if right_title:
+            d.text((X(0.335), Y((y0 + y1) / 2)), left_title, font=f_band, fill=(255, 255, 255), anchor="mm")
+            d.text((X(0.700), Y((y0 + y1) / 2)), right_title, font=f_band, fill=(255, 255, 255), anchor="mm")
+        else:
+            d.text((X(0.495), Y((y0 + y1) / 2)), left_title, font=f_band, fill=(255, 255, 255), anchor="mm")
 
-    band(920, "ASSESSMENT DETAILS")
-    details = [("MODE OF PAYMENT", "LOW DOWNPAYMENT"), ("GROSS ASSESSMENT", "PHP  33,292.00"),
-               ("PAYMENT", "PHP  (16,330.00)"), ("NET ASSESSMENT", "26,713.00")]
-    for i, (a, b) in enumerate(details):
-        y = 980 + i * 38
-        d.text((60, y), a, font=font(False, 25), fill=INK)
-        d.text((1050, y), b, font=font(False, 25), fill=INK)
+    # --- particulars --------------------------------------------------------
+    band(0.150, 0.166, "PARTICULARS", "AMOUNT")
+    fees = [
+        ("REGISTRATION FEE", rng.randrange(600, 950)),
+        ("TUITION FEE", rng.randrange(18000, 25000)),
+        ("OTHER SCHOOL FEE", rng.randrange(6000, 9500)),
+        ("MISCELLANEOUS FEE", rng.randrange(1800, 3200)),
+        ("COURSE FEE", 0),
+    ]
+    total = sum(v for _, v in fees)
+    y = 0.168
+    for name, amt in fees:
+        d.text((X(0.118), Y(y)), f"{ident['branch']}- {prog_code}- {name}", font=f_small, fill=INK)
+        d.text((X(0.868), Y(y)), money(amt), font=f_small, fill=INK, anchor="rm")
+        y += 0.010
+    d.text((X(0.655), Y(0.168)), "PHP", font=f_small, fill=INK)
+    vat_rows = [("VAT EXEMPT SALES", total), ("ZERO RATED SALES", 0), ("Vatable SALES", 0),
+                ("VATABLE SALES", 0), ("VAT AMOUNT", 0), ("TOTAL AMOUNT", total),
+                ("LESS EWT", 0), ("FINAL TAX", 0), ("DISCOUNT", 0)]
+    y = 0.216
+    for label, amt in vat_rows:
+        d.text((X(0.525), Y(y)), label, font=f_small, fill=INK)
+        d.text((X(0.868), Y(y)), money(amt), font=f_small, fill=INK, anchor="rm")
+        y += 0.0082
+    d.rectangle([X(0.525), Y(0.290), X(0.875), Y(0.302)], fill=(170, 176, 176))
+    d.text((X(0.535), Y(0.294)), "NET BALANCE", font=f_label, fill=INK)
+    d.text((X(0.868), Y(0.294)), money(total), font=f_label, fill=INK, anchor="rm")
 
-    band(1180, "PAYMENT SCHEDULE")
-    for i in range(5):
-        y = 1240 + i * 36
-        d.text((300, y), f"2025/0{i + 7}/28", font=font(False, 24), fill=INK)
-        d.text((750, y), f"{i + 1}TH PAYMENT: TERM {i + 1}", font=font(False, 24), fill=INK)
+    # --- assessment details -------------------------------------------------
+    band(0.305, 0.322, "ASSESSMENT DETAILS")
+    payment = int(total * rng.choice([0.45, 0.5, 0.61]))
+    scholarship = int(total * 0.2) if rng.random() < 0.5 else 0
+    net_assess = total - scholarship
+    rows_left = [("MODE OF PAYMENT", "LOW DOWNPAYMENT"), ("GROSS ASSESSMENT", f"PHP  {money(total)}"),
+                 ("RESTRUCTURED FEE", "(0.00)")]
+    rows_right = [("PAYMENTS AND ADJUSTMENTS", ""), ("SPONSORSHIP", "(0.00)"),
+                  ("PAYMENT", f"PHP  ({money(payment)})"), ("TOTAL PAYMENT AND ADJUSTMENT", f"({money(payment)})")]
+    y = 0.330
+    for label, val in rows_left:
+        d.text((X(0.118), Y(y)), label, font=f_small, fill=INK)
+        d.text((X(0.420), Y(y)), val, font=f_label if val else f_small, fill=INK, anchor="rm")
+        y += 0.014
+    if scholarship:
+        d.text((X(0.118), Y(y)), "SCHOLARSHIP DISCOUNT", font=f_small, fill=INK)
+        d.text((X(0.118), Y(y + 0.011)), "30% - SAMPLE SCHOLARSHIP GRANT", font=f_small, fill=INK)
+        d.text((X(0.420), Y(y + 0.011)), f"({money(scholarship)})", font=f_small, fill=INK, anchor="rm")
+        y += 0.026
+    for label, val in [("NET ASSESSMENT", money(net_assess)), ("PREVIOUS TERM BALANCE", "0.00"), ("TOTAL BALANCE", money(net_assess))]:
+        d.text((X(0.118), Y(y)), label, font=f_label, fill=INK)
+        d.text((X(0.420), Y(y)), val, font=f_label, fill=INK, anchor="rm")
+        y += 0.015
+    y = 0.330
+    for label, val in rows_right:
+        d.text((X(0.525), Y(y)), label, font=f_small, fill=INK)
+        if val:
+            d.text((X(0.868), Y(y)), val, font=f_small, fill=INK, anchor="rm")
+        y += 0.021
+    d.rectangle([X(0.525), Y(0.436), X(0.875), Y(0.449)], fill=(170, 176, 176))
+    d.text((X(0.535), Y(0.440)), "NET BALANCE", font=f_label, fill=INK)
+    d.text((X(0.868), Y(0.440)), money(net_assess - payment), font=f_label, fill=INK, anchor="rm")
 
-    # Course table
-    y = 1480
-    d.rectangle([50, y, 1750, y + 40], fill=(15, 15, 15))
-    for x, t in [(70, "COURSE CODE"), (420, "COURSE DESCRIPTION"), (1500, "SECTION")]:
-        d.text((x, y + 8), t, font=font(True, 24), fill=(255, 255, 255))
-    for i, (code, desc, sec) in enumerate(COURSES):
-        yy = y + 55 + i * 40
-        d.text((70, yy), code, font=font(False, 24), fill=INK)
-        d.text((420, yy), desc, font=font(False, 24), fill=INK)
-        d.text((1500, yy), sec, font=font(False, 24), fill=INK)
-        d.line([50, yy + 34, 1750, yy + 34], fill=(90, 110, 105), width=2)
-    # Signature squiggle + seal
-    pts = [(250, 1850), (330, 1790), (390, 1900), (460, 1810), (540, 1890), (620, 1830)]
-    d.line(pts, fill=INK, width=4)
-    d.line([230, 1920, 640, 1920], fill=INK, width=3)
-    d.text((240, 1930), "STUDENT NAME AND SIGNATURE", font=font(True, 22), fill=INK)
-    cx, cy, r = 1520, 1950, 150
-    d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=(30, 60, 90), width=5)
-    d.text((cx - 105, cy - 18), f"STI {ident['branch']}", font=font(True, 22), fill=(30, 60, 90))
-    d.text((cx - 70, cy + 16), "NOV 06 2025", font=font(False, 24), fill=(30, 60, 90))
-    d.text((60, 2080), "*THIS IS GENERATED DOCUMENT (SYNTHETIC TEST DATA)", font=font(True, 24), fill=INK)
+    # --- payment schedule -----------------------------------------------------
+    band(0.455, 0.472, "PAYMENT SCHEDULE  /  DESCRIPTION", "AMOUNTS")
+    sched = [("2025/07/28", "1ST PAYMENT: UPON ENROLLMENT", 0), ("2025/08/25", "2ND PAYMENT: PRELIMS", 0),
+             ("2025/09/30", "3RD PAYMENT: MIDTERM", 0), ("2025/10/31", "4TH PAYMENT: PREFINALS", None),
+             ("2025/11/29", "5TH PAYMENT: FINALS", None)]
+    remaining = net_assess - payment
+    y = 0.474
+    for date_s, desc, amt in sched:
+        if amt is None:
+            amt = remaining // 2 if "4TH" in desc else remaining - remaining // 2
+        d.text((X(0.235), Y(y)), date_s, font=f_tiny, fill=INK)
+        d.text((X(0.420), Y(y)), desc, font=f_tiny, fill=INK)
+        d.text((X(0.868), Y(y)), money(amt), font=f_tiny, fill=INK, anchor="rm")
+        y += 0.010
+
+    # --- course table ---------------------------------------------------------
+    catalog = [
+        ("CITE1003", "COMPUTER PROGRAMMING 1", 3, "WTH", "11AM - 1PM", "401B - COMLAB"),
+        ("CITE1004", "INTRODUCTION TO COMPUTING", 3, "WTH", "8:30AM - 10AM", "501B - COMLAB"),
+        ("GEDC1002", "THE CONTEMPORARY WORLD", 3, "FS", "7AM - 8:30AM", "404B - CLASSRM"),
+        ("GEDC1008", "UNDERSTANDING THE SELF", 3, "M", "7AM - 10AM", "404B - CLASSRM"),
+        ("GEDC1016", "PURPOSIVE COMMUNICATION", 3, "WTH", "10AM - 1PM", "404B - CLASSRM"),
+        ("GEDC1041", "PHILIPPINE POPULAR CULTURE", 3, "M", "10AM - 1PM", "404B - CLASSRM"),
+        ("NSTP1008", "NATIONAL SERVICE TRAINING 1", 3, "FS", "10AM - 1:30PM", "404B - CLASSRM"),
+        ("PHED1005", "P.E./PATHFIT 1: MOVEMENT", 2, "M", "3PM - 5PM", "ACTIVITY AREA 1"),
+        ("STIC1002", "EUTHENICS 1", 1, "W", "7AM - 8AM", "301B - CLASSRM"),
+        ("MATH101", "MATHEMATICS IN THE MODERN WORLD", 3, "FS", "1PM - 4PM", "402B - CLASSRM"),
+        ("ENG101", "PURPOSIVE COMMUNICATION 2", 3, "WTH", "1PM - 4PM", "402B - CLASSRM"),
+        ("IT102", "DISCRETE MATHEMATICS", 3, "M", "8AM - 11AM", "403B - CLASSRM"),
+    ]
+    instructors = ["D. GONGORA", "C. MATEO", "J. GELLIDO", "D. RODRIGUEZ", "R. SONER", "R. ESGUERRA", "M. GIANAN", "J. DY"]
+    courses = rng.sample(catalog, 7)
+    section = f"{prog_code} 1-{rng.randint(100, 199)}"
+    top, bottom = Y(0.520), Y(0.675)
+    d.rectangle([X(0.115), top, X(0.875), Y(0.545)], fill=(12, 12, 12))
+    headers = [(0.125, "COURSE CODE"), (0.215, "COURSE DESCRIPTION"), (0.400, "UNITS"), (0.435, "DAY"),
+               (0.475, "TIME"), (0.640, "ROOM"), (0.750, "SECTION"), (0.815, "INSTRUCTOR")]
+    for fx, t in headers:
+        anchor = "la" if fx < 0.3 else "mm"
+        d.text((X(fx), Y(0.532)), t, font=f_tiny, fill=(255, 255, 255), anchor=anchor)
+    d.rectangle([X(0.115), Y(0.545), X(0.875), Y(0.558)], fill=(90, 100, 100))
+    d.text((X(0.495), Y(0.5515)), "Term One", font=f_tiny, fill=(255, 255, 255), anchor="mm")
+    d.rectangle([X(0.115), top, X(0.875), bottom], outline=INK, width=3)
+    for fx in [0.205, 0.395, 0.430, 0.465, 0.625, 0.740, 0.805]:
+        d.line([(X(fx), Y(0.545)), (X(fx), Y(0.668))], fill=INK, width=2)
+    y = 0.560
+    total_units = 0
+    for code, desc, units, day, time_s, room in courses:
+        total_units += units
+        cells = [(0.125, code), (0.215, desc), (0.410, str(units)), (0.445, day),
+                 (0.475, time_s), (0.640, room), (0.750, section), (0.815, rng.choice(instructors))]
+        for fx, t in cells:
+            cell_font = font(False, int(W * 0.0095)) if fx >= 0.805 else f_tiny
+            d.text((X(fx), Y(y)), t, font=cell_font, fill=INK)
+        d.line([(X(0.115), Y(y + 0.013)), (X(0.875), Y(y + 0.013))], fill=(90, 110, 105), width=2)
+        y += 0.0148
+    d.line([(X(0.115), Y(0.658)), (X(0.875), Y(0.658))], fill=INK, width=2)
+    d.text((X(0.215), Y(0.664)), "TOTAL UNITS", font=f_label, fill=INK)
+    d.text((X(0.410), Y(0.664)), str(total_units), font=f_label, fill=INK, anchor="mm")
+
+    # --- signature, seal, footer ---------------------------------------------
+    pts = [(X(0.175), Y(0.715)), (X(0.215), Y(0.690)), (X(0.245), Y(0.728)), (X(0.275), Y(0.698)),
+           (X(0.300), Y(0.722)), (X(0.325), Y(0.705))]
+    d.line(pts, fill=INK, width=3)
+    d.line([X(0.170), Y(0.732), X(0.330), Y(0.732)], fill=INK, width=3)
+    d.text((X(0.230), Y(0.738)), "STUDENT NAME AND SIGNATURE", font=f_tiny, fill=INK, anchor="mm")
+    d.line([X(0.610), Y(0.732), X(0.790), Y(0.732)], fill=INK, width=3)
+    d.text((X(0.700), Y(0.738)), "PARENT NAME AND SIGNATURE", font=f_tiny, fill=INK, anchor="mm")
+    cx, cy, r = X(0.855), Y(0.875), int(W * 0.075)
+    d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=(35, 65, 95), width=4)
+    d.ellipse([cx - r + 14, cy - r + 14, cx + r - 14, cy + r - 14], outline=(35, 65, 95), width=2)
+    d.text((cx, cy - r * 0.42), "OFFICIAL SEAL", font=font(True, int(W * 0.009)), fill=(35, 65, 95), anchor="mm")
+    d.text((cx, cy - r * 0.10), "STI COLLEGE", font=font(True, int(W * 0.009)), fill=(35, 65, 95), anchor="mm")
+    d.text((cx, cy + r * 0.18), ident["branch"], font=font(True, int(W * 0.009)), fill=(35, 65, 95), anchor="mm")
+    d.text((cx, cy + r * 0.48), ident["date"].replace("-", " "), font=font(False, int(W * 0.009)), fill=(35, 65, 95), anchor="mm")
+    d.text((X(0.118), Y(0.790)), "*THIS IS GENERATED DOCUMENT", font=f_label, fill=INK)
+    d.text((X(0.118), Y(0.803)), "REMINDER: SYNTHETIC TEST DATA — NOT A REAL INVOICE.", font=f_small, fill=(180, 30, 30))
+    d.text((X(0.118), Y(0.828)), f"PREPARED BY: SAMPLE STAFF | {ident['date']} 08:46:28", font=f_small, fill=INK)
+
+    # Diagonal SYNTHETIC watermark (visible to humans; light enough for OCR
+    # to read the fields underneath).
+    overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    od = ImageDraw.Draw(overlay)
+    patch = Image.new("RGBA", (1300, 260), (0, 0, 0, 0))
+    pd = ImageDraw.Draw(patch)
+    pd.text((650, 130), "SYNTHETIC", font=font(True, 170), fill=(200, 40, 40, 46), anchor="mm")
+    rotated = patch.rotate(28, expand=True, resample=Image.Resampling.BICUBIC)
+    overlay.alpha_composite(rotated, ((W - rotated.width) // 2, int(H * 0.38)))
+    img = Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
     return img
 
 
