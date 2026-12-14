@@ -277,6 +277,40 @@ def t_jpeg(im: Image.Image) -> Image.Image:
     return Image.open(buf).convert("RGB").copy()
 
 
+def t_color_balance(rf: float, gf: float, bf: float):
+    def apply(im: Image.Image) -> Image.Image:
+        channels = im.convert("RGB").split()
+        scaled = []
+        for ch, f in zip(channels, (rf, gf, bf)):
+            scaled.append(ch.point(lambda p, f=f: max(0, min(255, int(p * f)))))
+        return Image.merge("RGB", scaled)
+    return apply
+
+
+def t_faded(im: Image.Image) -> Image.Image:
+    out = ImageEnhance.Color(im).enhance(0.35)
+    out = ImageEnhance.Contrast(out).enhance(0.82)
+    return ImageEnhance.Brightness(out).enhance(1.08)
+
+
+def t_vivid(im: Image.Image) -> Image.Image:
+    out = ImageEnhance.Color(im).enhance(1.9)
+    return ImageEnhance.Contrast(out).enhance(1.15)
+
+
+def t_grayscale(im: Image.Image) -> Image.Image:
+    return im.convert("L").convert("RGB")
+
+
+def t_sepia(im: Image.Image) -> Image.Image:
+    gray = im.convert("L")
+    return Image.merge("RGB", (
+        gray.point(lambda p: int(p * 1.07)),
+        gray.point(lambda p: int(p * 0.88)),
+        gray.point(lambda p: int(p * 0.62)),
+    ))
+
+
 def t_noise(im: Image.Image) -> Image.Image:
     noise = Image.frombytes("RGB", im.size, os.urandom(im.width * im.height * 3))
     return Image.blend(im, noise, 0.16)
@@ -399,6 +433,14 @@ DIRTY_SPECS: list[tuple[str, int, object, str]] = [
     ("lowres", 2, t_lowres, "assisted"),
     ("jpeg_low", 2, t_jpeg, "assisted"),
     ("noise", 1, t_noise, "assisted"),
+    ("warm_cast", 1, t_color_balance(1.28, 1.05, 0.70), "assisted"),
+    ("cool_cast", 1, t_color_balance(0.76, 0.92, 1.30), "assisted"),
+    ("green_cast", 1, t_color_balance(0.80, 1.28, 0.88), "assisted"),
+    ("magenta_cast", 1, t_color_balance(1.24, 0.82, 1.20), "assisted"),
+    ("faded", 1, t_faded, "assisted"),
+    ("vivid", 1, t_vivid, "assisted"),
+    ("grayscale", 2, t_grayscale, "standard|assisted"),
+    ("sepia", 1, t_sepia, "assisted"),
     ("rot_m5", 1, t_rotate(-5), "assisted"),
     ("rot_p8", 1, t_rotate(8), "assisted"),
     ("rot_m12", 1, t_rotate(-12), "assisted"),
