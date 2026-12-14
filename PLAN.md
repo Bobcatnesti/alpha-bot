@@ -407,6 +407,10 @@ Auto-bounced (§8 🔴) images: deleted immediately, audit metadata only.
   with per-field recovery ~65–73% overall (higher on assisted/standard cases;
   expected-unusable cases correctly recover nothing). Reproduce with
   `uv run python scripts/run_synthetic_eval.py --root test-data/synthetic`.
+  **ocrs benchmark (20-case subset, opt-in engine):** routes agreed with RapidOCR
+  on 19/20 cases and ran ~3.6× faster (410s vs 1,460s), but exact field recovery
+  was roughly half (35/102 vs 62/102 field hits; union adds only 1 field). Verdict:
+  keep RapidOCR/Tesseract for production; ocrs stays experimental (`OCR_ENGINE=ocrs`).
 - **Manual QA matrix:** DM-open and DM-closed students; stapled-receipt photo;
   reject→re-upload loop; wrong/expired code; reissue; extension fill + auto-Mark-Sent
   on Teams; extension absent (manual path); scrape with expired session (fallback
