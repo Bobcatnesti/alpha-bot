@@ -59,6 +59,44 @@ def test_left_values_stop_at_right_column():
     assert "BSIT" not in result.fields["student_name"]
 
 
+def test_spaceless_rapidocr_tokens():
+    # RapidOCR often drops spaces entirely: "STUDENTNAME:" / "DELACRUZ,JUAND."
+    words = [
+        word("STICOLLEGEORTIGAS-CAINTA", 100, 120),
+        word("STUDENTNAME:", 200, 300), word("DELACRUZ,JUAND.", 432, 300),
+        word("PROGRAM/YEARLEVEL:", 950, 300), word("BSIT,1stYear", 1231, 300),
+        word("STUDENTNUMBER:", 199, 340), word("02100000011", 432, 340),
+        word("SCHOOLYEARANDTERM:", 952, 340), word("2025-2026,1stTerm", 1230, 340),
+        word("MSOFFICE:", 198, 380), word("DELACRUZ.000011@ORTIGAS-CAINTA.STI.EDU.PH", 432, 380),
+        word("DATE:", 949, 380), word("NOV-01-2025", 1230, 380),
+    ]
+    result = extract_from_words(words, W, H)
+    assert result.fields["student_number"] == "02100000011"
+    assert result.fields["school_email"] == "delacruz.000011@ortigas-cainta.sti.edu.ph"
+    assert result.fields["program"] == "BSIT,1stYear"
+    assert result.fields["school_year_term"] == "2025-2026,1stTerm"
+    assert result.fields["branch"] == "Ortigas-Cainta"
+    assert {"student_name", "student_number", "school_email", "program", "school_year_term"} <= result.labels_found
+
+
+def test_signature_caption_is_not_student_name():
+    words = [
+        word("STUDENT", 300, 2000), word("NAME", 520, 2000),
+        word("AND", 700, 2000), word("SIGNATURE", 820, 2000),
+    ]
+    result = extract_from_words(words, W, H)
+    assert "student_name" not in result.fields
+
+
+def test_branch_only_from_top_band():
+    words = [
+        word("COLLEGE", 200, 1500), word("SOMETHINGELSE", 420, 1500),
+        word("MORETEXT", 700, 1500), word("EVENMORE", 950, 1500),
+    ]
+    result = extract_from_words(words, W, H)
+    assert "branch" not in result.fields
+
+
 def test_empty_words():
     result = extract_from_words([], W, H)
     assert result.fields == {}

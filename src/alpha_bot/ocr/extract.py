@@ -200,6 +200,11 @@ def extract_from_words(words: list[WordBox], width: int, height: int) -> Extract
     for key, sequence, side in LABELS:
         best: tuple[float, list[WordBox]] | None = None
         for line in lines:
+            # Identity labels only count in the top band of the page — this
+            # stops the "STUDENT NAME AND SIGNATURE" caption at the bottom
+            # from satisfying the name field on cropped-top photos.
+            if key in {"student_name", "student_number", "school_email"} and line and line[0].cy / max(1, height) >= 0.40:
+                continue
             idx, idx_end = _find_label_span(line, sequence)
             if idx < 0:
                 continue
@@ -225,18 +230,116 @@ def extract_from_words(words: list[WordBox], width: int, height: int) -> Extract
             result.confidences[key] = sum(t.conf for t in value_tokens) / len(value_tokens)
             result.labels_found.add(key)
 
-    # Branch: tokens after "COLLEGE" on a header line like "STI COLLEGE ORTIGAS-CAINTA".
+    _compact_fallback(lines, width, height, result)
+
+    # Branch (top band only): text after "COLLEGE" on a header line like
+    # "STI COLLEGE ORTIGAS-CAINTA". Handles spaceless RapidOCR tokens such as
+    # "STICOLLEGEORTIGAS-CAINTA" via compact substring search.
     for line in lines:
-        normed = [_norm(t.text) for t in line]
-        if "COLLEGE" in normed:
-            idx = normed.index("COLLEGE")
-            rest = line[idx + 1 :]
-            if rest:
-                branch = _clean_value("branch", rest)
-                if branch:
-                    result.fields["branch"] = branch.title()
-                    break
+        if not line or line[0].cy / max(1, height) > 0.15:
+            continue
+        matched = False
+        for tok in line:
+            compact_tok = tok.text.replace(" ", "").upper()
+            idx = compact_tok.find("COLLEGE")
+            if idx < 0:
+                continue
+            rest = compact_tok[idx + len("COLLEGE"):]
+            m = re.match(r"[^A-Z0-9]*([A-Z][A-Z0-9-]*)", rest)
+            if m and 3 <= len(m.group(1)) <= 30 and m.group(1) != "EDUCATION":
+                result.fields["branch"] = m.group(1).title()
+                matched = True
+                break
+        if matched:
+            break
+    if "branch" not in result.fields:
+        for line in lines:
+            if not line or line[0].cy / max(1, height) > 0.15:
+                continue
+            normed = [_norm(t.text) for t in line]
+            if "COLLEGE" in normed:
+                idx = normed.index("COLLEGE")
+                rest = line[idx + 1: idx + 4]
+                if rest:
+                    branch = _clean_value("branch", rest)
+                    if branch:
+                        result.fields["branch"] = branch.title()
+                        break
     return result
+
+
+_COMPACT_PATTERNS: dict[str, re.Pattern[str]] = {
+    "student_name": re.compile(r"STUDENTNAME:?"),
+    "student_number": re.compile(r"STUDENTNUMBER:?"),
+    "school_email": re.compile(r"MSOFFICE:?"),
+    "program": re.compile(r"PROGRAM/?YEARLEVEL:?"),
+    "school_year_term": re.compile(r"SCHOOLYEARANDTERM:?"),
+    "date": re.compile(r"DATE:"),
+}
+_IDENTITY_KEYS = {"student_name", "student_number", "school_email"}
+
+
+def _compact_fallback(lines: list[list[WordBox]], width: int, height: int, result: ExtractedSAI) -> None:
+    """Space-insensitive label matching for engines (RapidOCR) that drop
+    spaces: 'STUDENTNAME:' / 'PROGRAM/YEARLEVEL:' as single tokens.
+
+    For any field the token matcher missed, search each line's compact
+    (space-free, uppercased) text for the label substring, then take the
+    compact remainder up to the next label as the value, preserving original
+    characters/token boundaries from the OCR segments.
+    """
+    side_by_key = {key: side for key, _, side in LABELS}
+    right_column_x = width * LEFT_COLUMN_CUTOFF
+    missing = [k for k in _LABEL_KEYS if k not in result.fields]
+    if not missing:
+        return
+    for line in lines:
+        if not line:
+            continue
+        y_rank = line[0].cy / max(1, height)
+        stripped = [t.text.replace(" ", "") for t in line]
+        owners: list[tuple[int, int]] = []
+        for ti, s in enumerate(stripped):
+            owners.extend((ti, off) for off in range(len(s)))
+        compact = "".join(stripped).upper()
+        matches: list[tuple[int, int, str]] = []
+        for key, pat in _COMPACT_PATTERNS.items():
+            for m in pat.finditer(compact):
+                matches.append((m.start(), m.end(), key))
+        if not matches:
+            continue
+        matches.sort()
+        for mi, (_s, e, key) in enumerate(matches):
+            if key in result.fields or key not in missing:
+                continue
+            if key in _IDENTITY_KEYS and y_rank >= 0.40:
+                continue
+            value_end = matches[mi + 1][0] if mi + 1 < len(matches) else len(compact)
+            if value_end <= e:
+                continue
+            chars: list[str] = []
+            confs: list[float] = []
+            prev_ti = -1
+            for pos in range(e, value_end):
+                ti, off = owners[pos]
+                if ti != prev_ti:
+                    if side_by_key.get(key) == "left" and ti != owners[e][0] and line[ti].x0 >= right_column_x:
+                        break
+                    if chars:
+                        chars.append(" ")
+                    if line[ti].conf not in confs:
+                        confs.append(line[ti].conf)
+                    prev_ti = ti
+                chars.append(stripped[ti][off])
+            value_text = "".join(chars).strip()
+            if not value_text:
+                continue
+            fake = WordBox(value_text, 0, 0, 1, 1, sum(confs) / len(confs) if confs else 0.0)
+            cleaned = _clean_value(key, [fake])
+            if cleaned:
+                result.fields[key] = cleaned
+                result.confidences[key] = fake.conf
+                result.labels_found.add(key)
 
 
 # --- engines -------------------------------------------------------------

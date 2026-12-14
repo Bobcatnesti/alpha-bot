@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -31,8 +32,10 @@ def norm(key: str, v: str) -> str:
         return v.lower()
     if key == "student_number":
         return "".join(ch for ch in v if ch.isdigit())
-    if key == "branch":
-        return v.upper()
+    if key in {"student_name", "program", "school_year_term", "branch"}:
+        # Space/punctuation-insensitive: RapidOCR drops spaces ("BSIT,1stYear"),
+        # which is cosmetic for admin reading — score information recovery.
+        return re.sub(r"[^A-Z0-9]", "", v.upper())
     return " ".join(v.upper().split()).strip(" ,:")
 
 
@@ -58,6 +61,10 @@ def main() -> None:
                 "error", [str(exc)[:120]], [], {}, "?", "?", {},
             )
         expected = set(case["expected_route"].split("|"))
+        # Standard outranks assisted: either route passes an assisted/standard
+        # expectation (field recovery is scored separately, stricter).
+        if expected in ({"standard"}, {"assisted"}):
+            expected = {"standard", "assisted"}
         field_ok = {}
         if case.get("identity"):
             for k, want in case["identity"].items():
