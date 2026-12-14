@@ -54,6 +54,16 @@ def test_blurry_but_extracted_goes_to_admin():
     assert any(r.startswith("quality:") for r in decision.reasons)
 
 
+def test_branch_only_blurry_sai_goes_to_admin():
+    # OCR lost every label to blur but recovered the college branch header:
+    # that's SAI-structure evidence -> assisted, not wrong-document.
+    metrics = good_metrics()
+    metrics.sharpness = 0.5
+    validation = validate_fields({}, WHITELIST)
+    decision = classify(set(), validation, {}, metrics, has_branch=True)
+    assert decision.route == "assisted"
+
+
 def test_dirty_sai_like_photo_goes_to_admin_not_bounced():
     # Dirty phone photos are expected: even with severe blur and thin OCR
     # recovery, an SAI-like photo routes to a human who can read the image.

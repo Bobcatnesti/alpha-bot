@@ -151,6 +151,7 @@ def classify(
     confidences: dict[str, float],
     metrics: QualityMetrics,
     min_confidence: float = 70.0,
+    has_branch: bool = False,
 ) -> RouteDecision:
     """Route a photo.
 
@@ -166,10 +167,14 @@ def classify(
     q_code = _quality_feedback(metrics)
     identity = {"student_name", "student_number", "school_email"} & labels_found
     structure = {"program", "school_year_term", "date"} & labels_found
-    sai_like = bool(identity) or len(structure) >= 2 or label_count >= 3
+    # A recovered branch header is itself SAI-structure evidence (blurry
+    # photos may lose every label but keep the college name readable).
+    sai_like = bool(identity) or len(structure) >= 2 or label_count >= 3 or has_branch
 
     # 🔴 Wrong document: no SAI structure at all (blank/black = unreadable).
     if not sai_like:
+        if metrics.top_left_receipt_pct >= 30:
+            return RouteDecision("unusable", ["receipt_covering"], ["RECEIPT_COVERING"])
         if label_count == 0 and metrics.severe_dark:
             return RouteDecision("unusable", ["too_dark_no_labels"], ["TOO_DARK"])
         if label_count == 0 and metrics.severe_glare:

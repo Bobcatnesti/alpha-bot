@@ -226,7 +226,13 @@ def extract_from_words(words: list[WordBox], width: int, height: int) -> Extract
                 best = (y_rank, value_tokens)
         if best is not None:
             value_tokens = best[1]
-            result.fields[key] = _clean_value(key, value_tokens)
+            cleaned = _clean_value(key, value_tokens)
+            # The "STUDENT NAME AND SIGNATURE" caption must never satisfy the
+            # name field (it appears on cropped photos where the real identity
+            # band is gone, and in rotated rescue variants).
+            if key == "student_name" and "SIGNATURE" in cleaned.upper():
+                continue
+            result.fields[key] = cleaned
             result.confidences[key] = sum(t.conf for t in value_tokens) / len(value_tokens)
             result.labels_found.add(key)
 
@@ -336,6 +342,8 @@ def _compact_fallback(lines: list[list[WordBox]], width: int, height: int, resul
                 continue
             fake = WordBox(value_text, 0, 0, 1, 1, sum(confs) / len(confs) if confs else 0.0)
             cleaned = _clean_value(key, [fake])
+            if key == "student_name" and "SIGNATURE" in cleaned.upper():
+                continue
             if cleaned:
                 result.fields[key] = cleaned
                 result.confidences[key] = fake.conf
@@ -506,6 +514,8 @@ def _merge_candidates(candidates: list[ExtractedSAI], cfg: Config) -> ExtractedS
     keys = [key for key, _, _ in LABELS]
     for key in keys:
         options = [c for c in candidates if c.fields.get(key)]
+        if key == "student_name":
+            options = [c for c in options if "SIGNATURE" not in c.fields[key].upper()]
         if not options:
             continue
         best = max(
@@ -606,6 +616,7 @@ def analyze_sai(image_path: str | Path, cfg: Config) -> AnalysisResult:
     decision = classify(
         extracted.labels_found, validation, extracted.confidences, metrics,
         min_confidence=cfg.ocr_min_field_confidence,
+        has_branch=bool(extracted.fields.get("branch")),
     )
     return AnalysisResult(
         extracted=extracted,

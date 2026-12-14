@@ -88,6 +88,14 @@ def test_signature_caption_is_not_student_name():
     assert "student_name" not in result.fields
 
 
+def test_spaceless_signature_caption_is_not_student_name():
+    # Rotated rescue variants can place the caption anywhere; the value guard
+    # (not just the top-band rule) must reject it.
+    words = [word("STUDENTNAMEANDSIGNATURE", 300, 200)]
+    result = extract_from_words(words, W, H)
+    assert "student_name" not in result.fields
+
+
 def test_branch_only_from_top_band():
     words = [
         word("COLLEGE", 200, 1500), word("SOMETHINGELSE", 420, 1500),
