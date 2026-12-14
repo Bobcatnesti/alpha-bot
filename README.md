@@ -48,15 +48,17 @@ uv sync --extra rapid
 
 ## Server setup checklist
 
-1. Create roles `Unverified`, `Verified`, `Admin/Officer`. Move the **bot's role
-   above** Unverified/Verified in the hierarchy.
+1. Create exactly two roles: `Verified` (above) and `Unverified` (below).
+   There is **no Admin role** — admins are members with Discord's
+   Administrator permission (server owner). Move the **bot's role above** both.
 2. Channels: `#verify-here` (visible to Unverified), `#admin-reviews`,
-   `#admin-code-tasks`, `#audit-log` (last three: Admin + bot only).
+   `#admin-code-tasks`, `#audit-log` (last three: administrators + bot only).
 3. Invite the bot with: Manage Roles, Manage Channels, Send Messages, Embed Links,
    Read Message History, Manage Messages, View Channel.
 4. Fill `.env` (`.env.example` documents every key), restart the bot. On first
    run the bot auto-creates a **hidden** `#alpha-logs` channel (private category;
-   only the bot + admin role can see it) and mirrors its logs there — set
+   hidden from `@everyone` — only the bot and Administrator-permission members
+   can access it) and mirrors its logs there — set
    `LOG_CHANNEL_ID` to use your own channel instead.
 5. In `#verify-here`, an admin runs `alpha!setup` to post the Start Verification
    button/embed.

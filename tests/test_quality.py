@@ -54,13 +54,15 @@ def test_blurry_but_extracted_goes_to_admin():
     assert any(r.startswith("quality:") for r in decision.reasons)
 
 
-def test_blurry_and_unreadable_bounces():
+def test_dirty_sai_like_photo_goes_to_admin_not_bounced():
+    # Dirty phone photos are expected: even with severe blur and thin OCR
+    # recovery, an SAI-like photo routes to a human who can read the image.
     metrics = good_metrics()
     metrics.sharpness = 0.5
     fields = {"student_name": "DELA CRUZ JUAN"}
     decision = route(fields, {"student_name", "program"}, metrics, conf={"student_name": 30})
-    assert decision.route == "unusable"
-    assert "BLURRY" in decision.feedback_codes
+    assert decision.route == "assisted"
+    assert any(r.startswith("quality:") for r in decision.reasons)
 
 
 def test_wrong_email_domain_is_assisted_not_bounced():

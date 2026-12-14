@@ -38,7 +38,6 @@ class Config:
     command_prefix: str = "alpha!"
     unverified_role_id: int = 0
     verified_role_id: int = 0
-    admin_role_id: int = 0
     verify_channel_id: int = 0
     review_channel_id: int = 0
     task_channel_id: int = 0
@@ -94,7 +93,6 @@ def load_config() -> Config:
         command_prefix=os.getenv("COMMAND_PREFIX", "alpha!"),
         unverified_role_id=_int("UNVERIFIED_ROLE_ID"),
         verified_role_id=_int("VERIFIED_ROLE_ID"),
-        admin_role_id=_int("ADMIN_ROLE_ID"),
         verify_channel_id=_int("VERIFY_CHANNEL_ID"),
         review_channel_id=_int("REVIEW_CHANNEL_ID"),
         task_channel_id=_int("TASK_CHANNEL_ID"),

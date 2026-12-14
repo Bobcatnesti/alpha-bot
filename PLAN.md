@@ -46,20 +46,25 @@ of any kind.
 
 ## 2. Discord server setup (prerequisites)
 
-**Roles** (the bot's role must sit *above* both in Role Hierarchy):
+**Roles — exactly two custom roles** (the bot's managed role and `@everyone`
+don't count; there is deliberately **no Admin role**):
 - `Unverified` — assigned on join; sees only `#verify-here` (+ rules).
 - `Verified` — unlocks the server; assigned only after the Teams code step.
-- `Admin/Officer` — reviews, edits, rejects, sends codes.
+Administrators are members holding Discord's **Administrator permission**
+(the server owner, and anyone granted that permission) — the bot checks
+`guild_permissions.administrator`, never a role. Hierarchy: bot role above
+both, then Verified > Unverified.
 
 **Channels:**
 - `#verify-here` — instructions + **Start Verification** button (visible to Unverified).
-- `#admin-reviews` — OCR review posts (Admin + bot only).
-- `#admin-code-tasks` — code-sending tasks (Admin + bot only; may merge with reviews).
-- `#audit-log` — every state change (Admin + bot only).
+- `#admin-reviews` — OCR review posts (administrators + bot only, via channel overwrites).
+- `#admin-code-tasks` — code-sending tasks (administrators + bot only; may merge with reviews).
+- `#audit-log` — every state change (administrators + bot only).
 - `#alpha-logs` — **auto-created by the bot** in a private `🔒 Alpha Bot Logs`
-  category: the channel overwrites deny `@everyone` and allow only the bot and the
-  admin role, so the bot's own logs live in a hidden channel only admins (and the
-  bot) can access. Set `LOG_CHANNEL_ID` to use an existing channel instead;
+  category: overwrites deny `@everyone` and allow only the bot (Administrator-
+  permission members bypass overwrites, so admins can still access it), so the
+  bot's own logs live in a hidden channel only admins (and the bot) can access.
+  Set `LOG_CHANNEL_ID` to use an existing channel instead;
   Python log records at/above `DISCORD_LOG_LEVEL` are batched there. If the bot
   lacks Manage Channels it logs to console only and warns.
 
@@ -174,34 +179,77 @@ any pending state → `expired` (7 days inactive) / `cancelled`. Terminal: `veri
 a second active record for the same student number / school email raises a
 **duplicate warning** to the admin (never an auto-block).
 
-## 7. OCR pipeline
+## 7. OCR pipeline — dirty-photo-first, fully automated reading
 
-1. **Preprocess (Pillow):** EXIF transpose → cap longest side ≈2200px → grayscale →
-   autocontrast → binarize. Keep the original file for the admin; OCR works on copies.
-2. **Extract (engine word boxes):** Tesseract TSV, or RapidOCR polygons when the
-   fallback engine runs — both normalized to word boxes + confidences. Find label tokens
-   (`STUDENT NAME:`, `STUDENT NUMBER:`, `MS OFFICE:`, `PROGRAM / YEAR LEVEL:`,
-   `SCHOOL YEAR AND TERM:`, `DATE:`) including split pairs. Value = same-y-band words
-   **right of the label**, stopping at the next label column (≈55% width) or line end.
-   Per-field confidence = mean word confidence. The STI logo is **never** used for
-   detection (stapled receipts cover it).
-3. **Validate:** student number digits-only with configurable pattern (confirm format
-   from several samples before hard-failing); email regex + `DOMAIN_WHITELIST` suffix;
-   program/term patterns. **Soft cross-check:** the numeric suffix of the MS Office
-   email should appear within the student number — mismatch = flag for admin, never
-   an auto-reject (exact relationship confirmed against 3–5 samples in Milestone 2).
-4. **Retry variants:** if labels/fields are insufficient, internally retry with
-   rotations (×90/180/270), 2× upscale, threshold variants; keep the best result by
-   (labels found, valid fields, mean confidence).
+**Design assumption (locked):** every SAI photo comes from a student's phone,
+taken however they happened to take it — blurry, dark, skewed, glare, low-end
+camera, zero photography skill. Students consider it sent-and-done. So the OCR
+stage is an **automated rescue pipeline**: it tries everything (both engines,
+many preprocessing/geometry variants, per-field merging, field-specific
+corrections) before anything is shown to a human, and a dirty-but-genuine SAI
+is the normal input, not a failure. The admin still gives final approval (per
+the original flow), but *reading* is the machine's job. Keep the original file
+for the admin; all variants run on copies.
 
-## 8. Non-standard picture handling (quality gates)
+1. **Normalize (Pillow):** EXIF transpose → cap longest side ≈2200px → grayscale.
+   **Measure** diagnostics (brightness, clipped highlights/shadows, sharpness —
+   §8) for routing/provenance only, never as a hard gate.
+2. **Clean pass (fast path):** autocontrast `base` variant through the first
+   available engine (Tesseract TSV if installed, else RapidOCR polygons —
+   normalized to word boxes + confidences). Extract **label-anchored** fields:
+   find label token sequences (`STUDENT NAME:`, `STUDENT NUMBER:`, `MS OFFICE:`,
+   `PROGRAM / YEAR LEVEL:`, `SCHOOL YEAR AND TERM:`, `DATE:` — including split
+   pairs and the `/` in *PROGRAM / YEAR LEVEL*), take same-line words to their
+   right, stop at the next label or the right-hand column (≈54% width). The STI
+   logo is **never** used for detection (stapled receipts cover it).
+3. **Acceptance test:** a candidate is *acceptable* when ≥5 core labels are
+   found, all required fields (name / student number / school email) validate,
+   and the email↔number cross-check doesn't fail. Acceptable on the clean pass
+   → done in one OCR run.
+4. **Rescue variants (automatic, no student interaction):** if not acceptable,
+   keep trying, in order — histogram **equalize** (uneven light), **thresholds**
+   (140/170/200), **sharpen** (unsharp mask), **median denoise** (grainy/compressed
+   shots), **2× upscale** (small/far photos), **small-angle deskews** (±5°/±10°
+   for Tesseract; RapidOCR's detector handles rotation itself), and **quarter-turns**
+   (90°/180°/270°). Stop as soon as any candidate is acceptable.
+5. **Second-engine rescue:** if the first engine never produced an acceptable
+   candidate, run the other engine (`OCR_ENGINE=auto` order: Tesseract →
+   RapidOCR fallback, or the reverse if only one is installed). Cross-engine
+   agreement on a field boosts its effective confidence.
+6. **Per-field ensemble merge:** if still nothing is acceptable, merge *all*
+   candidates field-by-field: for each field pick the candidate value ranked by
+   (field-validates first, then confidence, then overall candidate score);
+   branch = majority vote. Labels found = union across candidates. This is how
+   a name read off the equalized variant and an email read off the thresholded
+   variant combine into one best-effort record. Provenance (engine/variant per
+   field) goes to audit, not to the student.
+7. **Field-specific auto-corrections** (applied per candidate, before scoring):
+   - Student number: confusable-letter mapping (`O/Q→0, I/l/|→1, Z→2, S→5, B→8`)
+     accepted only if the result is all-digits at a plausible length.
+   - School email: lowercase, strip spaces, snap a near-miss domain onto the
+     whitelist suffix (e.g. `sti.edu,ph`/`stieduph` → `…sti.edu.ph`) only when
+     the match is unambiguous.
+   - Name/program/term: whitespace/punctuation cleanup only — never invent text.
+8. **Validate:** student number digits-only pattern (configurable; confirm from
+   samples before hard-failing); email regex + `DOMAIN_WHITELIST` suffix;
+   program/term patterns. **Soft cross-check:** the numeric part of the MS
+   Office email should appear within the student number — mismatch = flag for
+   the admin, never an auto-reject (suffix-containment confirmed on the sample).
+9. **Time budget:** clean photos cost one OCR run. Rescue attempts are capped
+   (configurable, default ≈60s/upload) and ordered by expected payoff so dirty
+   photos usually resolve in the first few variants; the OCR queue runs at most
+   2 concurrent jobs and the student gets an immediate "reading your SAI…" ack.
 
-Inserted between upload and admin review. **What "standard" means:** upright, readable
-photo whose top identity band is fully visible — STI branch header plus `STUDENT NAME`,
-`STUDENT NUMBER`, `MS OFFICE`, `PROGRAM / YEAR LEVEL`, `SCHOOL YEAR AND TERM`, `DATE` —
-not covered by the stapled receipt. The lower half (fees, schedule, signature) is
-**not** required; a crop of the top section alone is acceptable (also keeps payment
-details out of the upload).
+## 8. Non-standard (dirty phone photo) handling
+
+Inserted between upload and admin review. **Expectation flip:** a messy phone
+photo is the *normal* case — blur/darkness/skew/glare are diagnostics for the
+admin queue, never reasons to bounce a genuine SAI. **What "standard" means**
+only for the 🟢 fast-path: the top identity band (STI branch header plus
+`STUDENT NAME`, `STUDENT NUMBER`, `MS OFFICE`, `PROGRAM / YEAR LEVEL`,
+`SCHOOL YEAR AND TERM`, `DATE`) extracted cleanly and confidently. The lower
+half (fees, schedule, signature) is **not** required; a crop of the top section
+alone is acceptable (also keeps payment details out of the upload).
 
 ### Detection
 | Problem | Signal |
@@ -216,25 +264,34 @@ details out of the upload).
 
 All thresholds are config, calibrated in Milestone 2 with consented good/bad samples.
 
-### Routing
-- **🟢 Standard** — gates pass → normal admin review.
-- **🟡 Borderline/partial** — some fields extracted, quality marginal, or values
-  garbled → **admin-assisted review**: image + best-guess fields, problem fields 🔴.
-  Admin may Approve (after fixing in Edit), Request retake (preset reason), or Reject.
-  OCR errors never auto-reject a student.
-- **🔴 Wrong/unreadable** — wrong document, top cropped, severe blur/dark →
-  **bot auto-bounces with specific feedback and posts nothing to the admin queue:**
-  - `WRONG_DOCUMENT` → "This doesn't look like a Student Assessment Invoice…"
-  - `CROPPED_TOP` → "The top is cut off — include the STI header and the Student Name / Number / MS Office lines."
-  - `BLURRY` → "Move closer, tap to focus, keep the paper flat."
-  - `RECEIPT_COVERING` → "Unfold/flatten the stapled receipt so the top fields are visible."
-  - `TOO_DARK` / `GLARE` → lighting guidance.
-  Feedback embed includes a generated **synthetic guide image** (fake values, no real
-  student data) marking the required area. Auto-bounced images are **deleted
-  immediately** after processing; retakes don't consume the hard attempt counter
-  (separate retake counter, default 5). A **"Talk to an admin"** button is always
-  available, and hitting the retake limit **escalates to a 🟡 admin-assisted case** —
-  nobody is permanently locked out by the bot.
+### Routing (dirty-first)
+- **🟢 Standard** — an acceptable candidate (§7.3) → normal admin review. A
+  convenience fast-path for clean photos, not a quality bar.
+- **🟡 Admin-assisted (the expected home for dirty photos)** — the photo is
+  SAI-like (any identity label, or ≥2 SAI structure labels, or any required
+  field recovered) but extraction is partial/garbled/low-confidence, the
+  cross-check failed, or quality metrics are poor → admin-assisted review:
+  original image + ensemble-merged fields, problem fields flagged 🔴 with
+  reasons (`quality:BLURRY`, `low_confidence`, `invalid:…`, `missing:…`).
+  A human can almost always read a dirty photo even when OCR struggled, so
+  the admin Fixes/approves in place. **Blur/dark/skew/glare alone never
+  bounce.** OCR errors never auto-reject a student.
+- **🔴 Bounce (narrow)** — only when there is nothing for a human to verify:
+  - `WRONG_DOCUMENT` — no SAI structure at all (ID card, receipt alone,
+    portal screenshot, unrelated image) → "This doesn't look like a Student
+    Assessment Invoice…"
+  - `CROPPED_TOP` / `MISSING_TOP_FIELDS` — photo is readable but the identity
+    band is genuinely absent (no name/number/email labels) → "The top is cut
+    off — include the STI header and the Student Name / Number / MS Office lines."
+  - `TOO_DARK` / `GLARE` — only when literally no labels were recovered from a
+    near-black/blown-out frame.
+  Feedback embed includes the generated **synthetic guide image** (fake values)
+  marking the required area. Bounced images are **deleted immediately**;
+  bounces use a separate retake counter (default 5) and hitting it **escalates
+  to a 🟡 admin-assisted case** instead of locking the student out. A
+  **"Talk to an admin"** button is always available. (`BLURRY`/`RECEIPT_COVERING`
+  survive only as admin-facing reason codes inside 🟡 posts — the bot no longer
+  lectures students about camera technique.)
 
 ## 9. Admin review
 
@@ -322,9 +379,14 @@ Auto-bounced (§8 🔴) images: deleted immediately, audit metadata only.
   from synthetic word boxes, quality-gate classification, state-transition guards,
   code hash/attempt/expiry logic, repo CRUD.
 - **Synthetic image fixtures:** generated fake SAI + transforms — blur, darken,
-  glare, crop-top, rotate 90°/180°, field covered, mock ID-card "wrong document".
-  Acceptance per fixture: correct route (🟢/🟡/🔴), correct feedback code, and no
-  🔴/🟡 image reaches the code stage without an admin decision.
+  glare, crop-top, skew/perspective, downscale + JPEG artifacts, rotate
+  90°/180°, field covered, mock ID-card "wrong document". Acceptance per fixture:
+  dirty-but-genuine SAI transforms route 🟢/🟡 (never 🔴), wrong-document and
+  genuinely-cropped-top route 🔴 with the right code, ensemble merge recovers
+  fields no single candidate got completely, and no 🔴/🟡 image reaches the
+  code stage without an admin decision. Track field-recovery rates per
+  transform in the test report; ≥95% of genuine-SAI fixtures must reach an
+  admin queue (🟢+🟡) with zero dirty-photo bounces.
 - **Manual QA matrix:** DM-open and DM-closed students; stapled-receipt photo;
   reject→re-upload loop; wrong/expired code; reissue; extension fill + auto-Mark-Sent
   on Teams; extension absent (manual path); scrape with expired session (fallback
@@ -341,9 +403,11 @@ Auto-bounced (§8 🔴) images: deleted immediately, audit metadata only.
    generator; confirm no real SAI image is tracked.
 1. **Skeleton:** bot online, roles/channels (§2), join → Unverified → DM/thread
    prompt, watchdog scripts.
-2. **OCR + quality gates + routing:** §7–§8; acceptance = correct extraction and
-   routing on the synthetic set + ≥3 real consented phone photos (any branch),
-   thresholds calibrated, admin Edit path works on 🟡 cases.
+2. **OCR rescue pipeline + dirty-first routing:** §7–§8 (variant matrix,
+   second-engine rescue, per-field ensemble, auto-corrections); acceptance =
+   correct extraction/routing on the synthetic transform set + ≥3 real
+   consented *messy* phone photos (any branch), thresholds calibrated, admin
+   Edit path works on 🟡 cases, and no genuine SAI photo bounced for quality.
 3. **Review loop:** Approve/Edit/Reject (§9), DM templates, audit log.
 4. **Manual Teams tasks + code reply → Verified:** acceptance = full end-to-end with
    a test student using manual executor only.

@@ -1,9 +1,11 @@
 """Image-quality metrics + 🟢/🟡/🔴 routing for uploaded SAI photos.
 
-Routing contract:
-- standard  -> normal admin review
-- assisted  -> admin-assisted review (human reads/corrects; never auto-reject)
-- unusable  -> bot bounces with specific retake guidance (no admin post)
+Routing contract (dirty phone photos are the expected input, not edge cases):
+- standard  -> normal admin review (clean OCR fast-path)
+- assisted  -> admin-assisted review (human reads/corrects; the default home
+               for blurry/dark/garbled-but-genuine SAI photos)
+- unusable  -> bot bounces only a wrong document or a readable photo whose
+               identity band is genuinely absent/croped off (no admin post)
 The classification only decides the queue; a human still makes every decision.
 """
 
@@ -133,27 +135,44 @@ def classify(
     metrics: QualityMetrics,
     min_confidence: float = 70.0,
 ) -> RouteDecision:
+    """Route a photo.
+
+    Dirty phone photos are the expected input: students upload whatever their
+    camera produced — often blurry, dark, or skewed — and a human admin can
+    usually still read it. So quality problems alone never bounce a photo;
+    they route it to the admin-assisted queue. The bot only bounces (🔴) a
+    wrong document, or a readable photo whose identity band is genuinely
+    absent. 🟢 standard is a convenience fast-path, not a bar.
+    """
     label_count = len(labels_found)
     missing_top = [f for f in REQUIRED_FIELDS if f not in labels_found]
     q_code = _quality_feedback(metrics)
+    identity = {"student_name", "student_number", "school_email"} & labels_found
+    structure = {"program", "school_year_term", "date"} & labels_found
+    sai_like = bool(identity) or len(structure) >= 2 or label_count >= 3
 
-    # 🔴 Wrong document: almost no SAI labels at all. (If a required label did
-    # show up but quality is severe, the photo is an unreadable SAI instead.)
-    if label_count <= 2:
-        if q_code and ({"student_name", "student_number", "school_email"} & labels_found):
-            return RouteDecision("unusable", [f"quality:{q_code}"], [q_code])
+    # 🔴 Wrong document: no SAI structure at all (blank/black = unreadable).
+    if not sai_like:
+        if label_count == 0 and metrics.severe_dark:
+            return RouteDecision("unusable", ["too_dark_no_labels"], ["TOO_DARK"])
+        if label_count == 0 and metrics.severe_glare:
+            return RouteDecision("unusable", ["glare_no_labels"], ["GLARE"])
         return RouteDecision("unusable", ["document_score_low"], ["WRONG_DOCUMENT"])
 
-    # 🔴 Top identity band cropped/missing (severe quality problems get
-    # their own, more actionable feedback first).
-    if missing_top:
-        if metrics.severe_quality_issue and q_code and label_count <= 3:
-            return RouteDecision("unusable", [f"quality:{q_code}"], [q_code])
-        if label_count <= 3:
-            code = "CROPPED_TOP" if ({"program", "school_year_term", "date"} & labels_found) else "MISSING_TOP_FIELDS"
-            return RouteDecision("unusable", [f"missing:{','.join(missing_top)}"], [code])
-        reasons = [f"missing:{','.join(missing_top)}"]
-        return RouteDecision("assisted", reasons, [])
+    # Identity band absent from OCR labels: in a readable photo it was
+    # genuinely cropped off -> bounce. In a dirty photo OCR may simply have
+    # slightly missed those labels -> let a human look at the image.
+    if not identity:
+        if metrics.severe_quality_issue:
+            reasons = [f"missing:{','.join(missing_top)}"]
+            if q_code:
+                reasons.append(f"quality:{q_code}")
+            return RouteDecision("assisted", reasons, [])
+        code = "CROPPED_TOP" if structure else "MISSING_TOP_FIELDS"
+        return RouteDecision("unusable", [f"missing:{','.join(missing_top)}"], [code])
+
+    # SAI-like with (part of) the identity band visible to OCR — dirty or
+    # not, a human can take it from here.
 
     required_conf = [confidences.get(f, 0.0) for f in REQUIRED_FIELDS]
     low_confidence = bool(required_conf) and min(required_conf) < min_confidence
@@ -168,12 +187,12 @@ def classify(
     ):
         return RouteDecision("standard", [], [])
 
-    # 🔴 Severe quality problem AND extraction didn't recover the data.
-    if metrics.severe_quality_issue and not validation.required_ok and q_code:
-        return RouteDecision("unusable", [f"quality:{q_code}"], [q_code])
-
-    # 🟡 Everything else readable-ish goes to a human with best-effort fields.
-    reasons: list[str] = []
+    # 🟡 Everything else SAI-like goes to a human with best-effort fields.
+    # Dirty/garbled/low-confidence is expected from phone photos — the admin
+    # reads the image and corrects fields instead of bouncing the student.
+    reasons = []
+    if missing_top:
+        reasons.append(f"missing:{','.join(missing_top)}")
     if label_count < MIN_LABELS_STANDARD:
         reasons.append("few_labels")
     if not validation.required_ok:
@@ -185,11 +204,4 @@ def classify(
         reasons.append("email_number_mismatch")
     if q_code:
         reasons.append(f"quality:{q_code}")
-    if label_count >= MIN_LABELS_ASSISTED or validation.valid_required:
-        return RouteDecision("assisted", reasons, [])
-
-    # 🔴 Too little recovered to be worth a human's queue slot: guided retake.
-    feedback = q_code or "UNREADABLE"
-    if missing_top:
-        feedback = "MISSING_TOP_FIELDS"
-    return RouteDecision("unusable", reasons or ["insufficient_data"], [feedback])
+    return RouteDecision("assisted", reasons, [])

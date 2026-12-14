@@ -15,15 +15,12 @@ log = logging.getLogger(__name__)
 
 
 def is_admin(member: discord.Member | discord.User | None, bot: AlphaBot) -> bool:
+    """Admins = members with Discord's Administrator permission (server owner
+    and anyone granted it). There is deliberately no custom Admin role."""
     if member is None:
         return False
     perms = getattr(member, "guild_permissions", None)
-    if perms is not None and perms.administrator:
-        return True
-    role_id = bot.config.admin_role_id
-    if role_id and isinstance(member, discord.Member):
-        return any(r.id == role_id for r in member.roles)
-    return False
+    return bool(perms is not None and perms.administrator)
 
 
 async def audit(bot: AlphaBot, vid: str, actor: str, action: str, details: dict[str, Any] | None = None) -> None:

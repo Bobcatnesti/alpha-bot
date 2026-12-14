@@ -1,7 +1,9 @@
 """Hidden Discord log channel: auto-created by the bot, admins + bot only.
 
 The bot creates (or finds) a private category + `#alpha-logs` channel whose
-overwrites deny @everyone and allow only the bot itself and the admin role.
+overwrites deny @everyone and allow only the bot itself. Members holding
+Discord's Administrator permission (e.g. the server owner) bypass channel
+overwrites by design, so they can access it too — there is no Admin role.
 A logging handler batches Python log records into that channel (the bot's
 own logbook lives in Discord, next to the #audit-log event trail).
 
@@ -24,15 +26,16 @@ log = logging.getLogger(__name__)
 
 LOG_CHANNEL_NAME = "alpha-logs"
 LOG_CATEGORY_NAME = "🔒 Alpha Bot Logs"
-LOG_TOPIC = "Alpha Bot logs — admins and bot only. Do not delete."
+LOG_TOPIC = "Alpha Bot logs — bot + server admins only. Do not delete."
 MAX_DEQUE = 1000
 MAX_BATCH_LINES = 60
 
 
 def build_overwrites(
-    guild: discord.Guild, admin_role: discord.Role | None
+    guild: discord.Guild,
 ) -> dict[Any, discord.PermissionOverwrite]:
-    """@everyone denied; bot + admin role allowed. Nobody else can see it."""
+    """@everyone denied; bot allowed. Administrator-permission members bypass
+    overwrites in Discord, so admins see it without any Admin role."""
     overwrites: dict[Any, discord.PermissionOverwrite] = {
         guild.default_role: discord.PermissionOverwrite(
             view_channel=False, send_messages=False, read_message_history=False
@@ -46,20 +49,11 @@ def build_overwrites(
             embed_links=True,
             manage_messages=True,
         )
-    if admin_role is not None:
-        overwrites[admin_role] = discord.PermissionOverwrite(
-            view_channel=True,
-            send_messages=True,
-            read_message_history=True,
-            embed_links=True,
-            manage_messages=True,
-        )
     return overwrites
 
 
 async def ensure_log_channel(
     guild: discord.Guild,
-    admin_role: discord.Role | None,
     configured_channel_id: int = 0,
 ) -> discord.TextChannel | None:
     """Find or create the hidden log channel. Returns None if not possible."""
@@ -72,7 +66,7 @@ async def ensure_log_channel(
         if channel.name == LOG_CHANNEL_NAME and (channel.topic or "") == LOG_TOPIC:
             return channel
 
-    overwrites = build_overwrites(guild, admin_role)
+    overwrites = build_overwrites(guild)
     category = next(
         (c for c in guild.categories if c.name == LOG_CATEGORY_NAME), None
     )

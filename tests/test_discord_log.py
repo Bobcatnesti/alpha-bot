@@ -37,10 +37,10 @@ async def test_flush_sends_code_block():
 
 
 def test_overwrites_hide_from_everyone():
+    # No admin-role overwrite: only @everyone denied + bot allowed.
+    # (Members with Administrator permission bypass overwrites by design.)
     guild = FakeGuild()
-    admin_role = object()
-    overwrites = build_overwrites(guild, admin_role)  # type: ignore[arg-type]
+    overwrites = build_overwrites(guild)  # type: ignore[arg-type]
     assert overwrites[guild.default_role].view_channel is False
-    assert overwrites[admin_role].view_channel is True
     assert overwrites[guild.me].view_channel is True
-    assert list(overwrites) == [guild.default_role, guild.me, admin_role]
+    assert list(overwrites) == [guild.default_role, guild.me]

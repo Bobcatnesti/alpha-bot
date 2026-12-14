@@ -129,9 +129,8 @@ class AlphaBot(commands.Bot):
             self._log_ready = True
             guild = self.get_guild(self.config.guild_id) if self.config.guild_id else None
             if guild is not None:
-                admin_role = guild.get_role(self.config.admin_role_id) if self.config.admin_role_id else None
                 self.log_channel = await ensure_log_channel(
-                    guild, admin_role, self.config.log_channel_id
+                    guild, self.config.log_channel_id
                 )
                 DISCORD_LOG_HANDLER.set_channel(self.log_channel)
                 if self.log_channel is not None:
@@ -144,7 +143,7 @@ class AlphaBot(commands.Bot):
         cfg = self.config
         for name, value in [
             ("GUILD_ID", cfg.guild_id), ("UNVERIFIED_ROLE_ID", cfg.unverified_role_id),
-            ("VERIFIED_ROLE_ID", cfg.verified_role_id), ("ADMIN_ROLE_ID", cfg.admin_role_id),
+            ("VERIFIED_ROLE_ID", cfg.verified_role_id),
             ("VERIFY_CHANNEL_ID", cfg.verify_channel_id), ("REVIEW_CHANNEL_ID", cfg.review_channel_id),
             ("TASK_CHANNEL_ID", cfg.task_channel_id), ("AUDIT_CHANNEL_ID", cfg.audit_channel_id),
         ]:
