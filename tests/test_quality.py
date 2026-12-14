@@ -64,6 +64,15 @@ def test_branch_only_blurry_sai_goes_to_admin():
     assert decision.route == "assisted"
 
 
+def test_branch_only_readable_photo_goes_to_admin():
+    # Sharpness above the "severe" threshold, labels lost, branch recovered:
+    # header presence alone proves an SAI top section a human can read.
+    metrics = good_metrics()
+    validation = validate_fields({}, WHITELIST)
+    decision = classify(set(), validation, {}, metrics, has_branch=True)
+    assert decision.route == "assisted"
+
+
 def test_dirty_sai_like_photo_goes_to_admin_not_bounced():
     # Dirty phone photos are expected: even with severe blur and thin OCR
     # recovery, an SAI-like photo routes to a human who can read the image.

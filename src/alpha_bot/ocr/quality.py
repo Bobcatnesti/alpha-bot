@@ -189,7 +189,9 @@ def classify(
         # a human can't read covered fields either — bounce with flip guidance.
         if metrics.top_left_receipt_pct >= 30:
             return RouteDecision("unusable", ["receipt_covering"], ["RECEIPT_COVERING"])
-        if metrics.severe_quality_issue:
+        # Branch header recovered (or severe quality): the SAI top is present
+        # but OCR missed the identity labels — a human can read the image.
+        if has_branch or metrics.severe_quality_issue:
             reasons = [f"missing:{','.join(missing_top)}"]
             if q_code:
                 reasons.append(f"quality:{q_code}")
