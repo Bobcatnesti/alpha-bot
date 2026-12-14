@@ -397,6 +397,16 @@ Auto-bounced (§8 🔴) images: deleted immediately, audit metadata only.
   code stage without an admin decision. Track field-recovery rates per
   transform in the test report; ≥95% of genuine-SAI fixtures must reach an
   admin queue (🟢+🟡) with zero dirty-photo bounces.
+- **Eval results (synthetic, RapidOCR):** main set 68 cases + extra set 136 cases
+  (204 total). Wrong documents: **42/42 bounced** 🔴. Dirty SAI routes correct:
+  main 52/54, extra 104/108 (156/162 = 96%) — the only failing transform is
+  extreme Gaussian blur (radius 6), where OCR recovers zero labels and the photo
+  bounces as document-score-low. Everything else — dark, glare/blinding, half-sun
+  shadow, color casts, grayscale/sepia, rotations, perspective, low-res, JPEG,
+  moiré, receipt flipped/unflipped, crops — routes standard/assisted correctly,
+  with per-field recovery ~65–73% overall (higher on assisted/standard cases;
+  expected-unusable cases correctly recover nothing). Reproduce with
+  `uv run python scripts/run_synthetic_eval.py --root test-data/synthetic`.
 - **Manual QA matrix:** DM-open and DM-closed students; stapled-receipt photo;
   reject→re-upload loop; wrong/expired code; reissue; extension fill + auto-Mark-Sent
   on Teams; extension absent (manual path); scrape with expired session (fallback
