@@ -522,11 +522,40 @@ def make_contact_sheet(cases: list[dict], out_path: Path, cols: int = 5, thumb_w
     sheet.save(out_path, quality=88)
 
 
+def prune_existing(out: Path) -> None:
+    """Drop manifest entries whose files were deleted (e.g. cases a human
+    judged totally wrong/unrealistic), rewrite manifest + contact sheets."""
+    manifest_path = out / "manifest.json"
+    cases = json.loads(manifest_path.read_text(encoding="utf-8"))
+    kept, removed = [], []
+    for case in cases:
+        path = out / case["file"]
+        if path.exists():
+            kept.append({**case, "_path": path})
+        else:
+            removed.append(case["case_id"])
+    dirty = [c for c in kept if c["category"] == "dirty_sai"]
+    wrong = [c for c in kept if c["category"] == "wrong_document"]
+    if dirty:
+        make_contact_sheet(dirty, out / "dirty_contact.jpg", cols=5)
+    if wrong:
+        make_contact_sheet(wrong, out / "wrong_contact.jpg", cols=4, thumb_w=420)
+    manifest = [{k: v for k, v in c.items() if not k.startswith("_")} for c in kept]
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    print(f"pruned {len(removed)} deleted case(s): {removed}")
+    print(f"kept {len(kept)} case(s) (dirty={len(dirty)}, wrong={len(wrong)})")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", default="test-data/synthetic")
+    parser.add_argument("--prune", action="store_true",
+                        help="drop manifest entries whose files were deleted; resync sheets")
     args = parser.parse_args()
     out = Path(args.out)
+    if args.prune:
+        prune_existing(out)
+        return
     dirty_dir = out / "dirty"
     wrong_dir = out / "wrong"
     dirty_dir.mkdir(parents=True, exist_ok=True)
