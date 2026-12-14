@@ -220,6 +220,41 @@ def t_glare(im: Image.Image) -> Image.Image:
     return Image.composite(overlay, im, mask)
 
 
+def t_half_shadow_sun(im: Image.Image) -> Image.Image:
+    # Sunlight photo: one half bright/washed, other half in hard shadow,
+    # split by a diagonal shadow edge (like sun through a window).
+    bright = ImageEnhance.Brightness(im).enhance(1.35)
+    bright = ImageEnhance.Contrast(bright).enhance(1.05)
+    dark = ImageEnhance.Brightness(im).enhance(0.42)
+    mask = Image.new("L", im.size, 0)
+    md = ImageDraw.Draw(mask)
+    w, h = im.size
+    md.polygon([(0, 0), (w * 0.62, 0), (w * 0.30, h), (0, h)], fill=255)
+    mask = mask.filter(ImageFilter.GaussianBlur(6))  # hard edge, slightly soft
+    return Image.composite(bright, dark, mask)
+
+
+def _blinding(center_y_frac: float):
+    def apply(im: Image.Image) -> Image.Image:
+        # Direct flash/sun straight into the lens: huge blown-white hotspot.
+        overlay = Image.new("RGB", im.size, (255, 255, 255))
+        mask = Image.new("L", im.size, 0)
+        md = ImageDraw.Draw(mask)
+        cx, cy = im.width * 0.5, im.height * center_y_frac
+        md.ellipse([cx - im.width * 0.55, cy - im.height * 0.34,
+                    cx + im.width * 0.55, cy + im.height * 0.34], fill=255)
+        mask = mask.filter(ImageFilter.GaussianBlur(70))
+        out = Image.composite(overlay, im, mask)
+        # Hot core: near-total whiteout in the very center.
+        core = Image.new("L", im.size, 0)
+        cd = ImageDraw.Draw(core)
+        cd.ellipse([cx - im.width * 0.28, cy - im.height * 0.16,
+                    cx + im.width * 0.28, cy + im.height * 0.16], fill=255)
+        core = core.filter(ImageFilter.GaussianBlur(25))
+        return Image.composite(overlay, out, core)
+    return apply
+
+
 def t_shadow(im: Image.Image) -> Image.Image:
     dark = ImageEnhance.Brightness(im).enhance(0.35)
     mask = Image.new("L", im.size, 0)
@@ -357,6 +392,9 @@ DIRTY_SPECS: list[tuple[str, int, object, str]] = [
     ("dark", 2, t_bright(0.45), "assisted"),
     ("very_dark", 1, t_bright(0.25), "assisted"),
     ("glare", 2, t_glare, "assisted"),
+    ("blinding_glare", 1, _blinding(0.45), "assisted"),
+    ("blinding_glare_top", 1, _blinding(0.16), "assisted|unusable"),
+    ("half_shadow_sun", 2, t_half_shadow_sun, "assisted"),
     ("shadow", 1, t_shadow, "assisted"),
     ("lowres", 2, t_lowres, "assisted"),
     ("jpeg_low", 2, t_jpeg, "assisted"),

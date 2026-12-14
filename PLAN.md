@@ -266,7 +266,7 @@ alone is acceptable (also keeps payment details out of the upload).
 | Wrong document (ID card, receipt alone, portal screenshot, blank page) | Core labels mostly absent → low document score |
 | Top cropped off | Lower tables visible, identity labels missing |
 | Blurry / too far | Sharpness (edge energy on grayscale) below threshold |
-| Dark / glare / shadow | Brightness mean + clipped highlight/shadow % |
+| Dark / glare / shadow / sun | Brightness mean + clipped highlight/shadow %; includes half-sun/half-shadow splits and direct-flash blinding hotspots (synthetic cases: `half_shadow_sun`, `blinding_glare`, `blinding_glare_top`) — routed 🟡 assisted unless nothing readable remains |
 | Rotated / skewed | EXIF → Tesseract OSD → rotation-scan fallback (§7.4) |
 | Receipt covering fields | Stapled at the STI-logo corner (top-left); left flat it covers ~⅓–½ of the page. Detected via top-left light-non-cyan occlusion %; guidance is always *flip/fold it behind the page* (never remove the staple) |
 | Garbled values | Low per-field confidence / validator failure (`O` vs `0`, …) |
