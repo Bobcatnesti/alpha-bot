@@ -351,14 +351,6 @@ def _receipt(im: Image.Image, box) -> Image.Image:
     return out
 
 
-def t_receipt_logo(im: Image.Image) -> Image.Image:
-    return _receipt(im, [35, 35, 430, 215])
-
-
-def t_receipt_fields(im: Image.Image) -> Image.Image:
-    return _receipt(im, [35, 225, 1010, 505])
-
-
 def t_receipt_unflipped_third(im: Image.Image) -> Image.Image:
     # Receipt left flat: stapled at the top-left logo, covering ~1/3 of the page.
     return _receipt(im, [0, 0, int(W * 0.64), int(H * 0.52)])
@@ -452,8 +444,6 @@ DIRTY_SPECS: list[tuple[str, int, object, str]] = [
     ("screen_moire", 1, t_moire, "assisted"),
     ("vignette", 1, t_vignette, "assisted"),
     ("stretch", 1, t_stretch, "assisted"),
-    ("receipt_logo", 1, t_receipt_logo, "standard|assisted"),
-    ("receipt_fields", 1, t_receipt_fields, "assisted"),
     ("receipt_unflipped_third", 2, t_receipt_unflipped_third, "unusable"),
     ("receipt_unflipped_half", 1, t_receipt_unflipped_half, "unusable"),
     ("receipt_flipped_back", 2, t_receipt_flipped_back, "standard|assisted"),
