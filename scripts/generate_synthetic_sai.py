@@ -71,25 +71,26 @@ def font(bold: bool, size: int) -> ImageFont.FreeTypeFont:
     return find_font(bold, size)
 
 
-def make_identities(count: int) -> list[dict]:
-    rng = random.Random(20261214)
+def make_identities(count: int, seed_offset: int = 0) -> list[dict]:
+    rng = random.Random(20261214 + seed_offset)
     out = []
     for i in range(count):
-        surname, given = NAMES[i % len(NAMES)]
-        branch, domain = BRANCHES[i % len(BRANCHES)]
-        number = f"02{100000000 + i * 137 + rng.randint(0, 97):09d}"[:11]
+        idx = i + seed_offset
+        surname, given = NAMES[idx % len(NAMES)]
+        branch, domain = BRANCHES[idx % len(BRANCHES)]
+        number = f"02{100000000 + idx * 137 + rng.randint(0, 97):09d}"[:11]
         email_local = f"{surname.replace(' ', '')}.{number[-6:]}".lower()
         birth = f"19{rng.randint(90, 99)}{rng.randint(1, 12):02d}{rng.randint(1, 28):02d}"
         out.append({
             "student_name": f"{surname}, {given}",
             "student_number": number,
             "school_email": f"{email_local}@{domain}",
-            "program": PROGRAMS[i % len(PROGRAMS)],
-            "school_year_term": TERMS[i % len(TERMS)],
+            "program": PROGRAMS[idx % len(PROGRAMS)],
+            "school_year_term": TERMS[idx % len(TERMS)],
             "branch": branch,
-            "date": f"NOV-0{1 + i % 9}-2025",
+            "date": f"NOV-0{1 + idx % 9}-2025",
             "password_fake": f"{surname.split()[0].title()}{birth}",
-            "address_fake": f"BLK {i + 1} SAMPLE ST, QUEZON CITY",
+            "address_fake": f"BLK {idx + 1} SAMPLE ST, QUEZON CITY",
         })
     return out
 
@@ -316,7 +317,6 @@ def make_sai(ident: dict) -> Image.Image:
     # Diagonal SYNTHETIC watermark (visible to humans; light enough for OCR
     # to read the fields underneath).
     overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    od = ImageDraw.Draw(overlay)
     patch = Image.new("RGBA", (1300, 260), (0, 0, 0, 0))
     pd = ImageDraw.Draw(patch)
     pd.text((650, 130), "SYNTHETIC", font=font(True, 170), fill=(200, 40, 40, 46), anchor="mm")
@@ -765,6 +765,10 @@ def main() -> None:
     parser.add_argument("--out", default="test-data/synthetic")
     parser.add_argument("--prune", action="store_true",
                         help="drop manifest entries whose files were deleted; resync sheets")
+    parser.add_argument("--seed-offset", type=int, default=0,
+                        help="shift fake identities (different names/numbers/emails)")
+    parser.add_argument("--scale", type=int, default=1,
+                        help="repeat every spec this many times (more data)")
     args = parser.parse_args()
     out = Path(args.out)
     if args.prune:
@@ -775,13 +779,13 @@ def main() -> None:
     dirty_dir.mkdir(parents=True, exist_ok=True)
     wrong_dir.mkdir(parents=True, exist_ok=True)
 
-    total_dirty = sum(n for _, n, _, _ in DIRTY_SPECS)
-    identities = make_identities(total_dirty + 5)
+    total_dirty = sum(n for _, n, _, _ in DIRTY_SPECS) * args.scale
+    identities = make_identities(total_dirty + 5, seed_offset=args.seed_offset)
     cases: list[dict] = []
     ident_iter = iter(identities)
     seq = 0
     for transform_name, reps, fn, expected in DIRTY_SPECS:
-        for rep in range(reps):
+        for rep in range(reps * args.scale):
             seq += 1
             ident = next(ident_iter)
             case_id = f"dirty_{seq:03d}_{transform_name}"
@@ -801,7 +805,7 @@ def main() -> None:
 
     wseq = 0
     for doc_name, reps, fn in WRONG_SPECS:
-        for rep in range(reps):
+        for rep in range(reps * args.scale):
             wseq += 1
             case_id = f"wrong_{wseq:03d}_{doc_name}"
             path = wrong_dir / f"{case_id}.jpg"
