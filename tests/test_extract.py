@@ -6,6 +6,7 @@ from alpha_bot.ocr.extract import (
     WordBox,
     ExtractedSAI,
     _merge_candidates,
+    _ocrs_words_from_json,
     _snap_email_domain,
     extract_from_words,
 )
@@ -103,6 +104,22 @@ def test_branch_only_from_top_band():
     ]
     result = extract_from_words(words, W, H)
     assert "branch" not in result.fields
+
+
+def test_ocrs_json_parsing():
+    data = {
+        "image_width": 1700, "image_height": 2200,
+        "paragraphs": [{"lines": [{"text": "STUDENT NAME: DELA CRUZ", "words": [
+            {"text": "STUDENT", "vertices": [[448, 137], [401, 137], [401, 114], [448, 114]]},
+            {"text": "NAME:", "vertices": [[520, 138], [455, 138], [455, 115], [520, 115]]},
+            {"text": "DELA", "vertices": [[620, 138], [530, 138], [530, 115], [620, 115]], "confidence": 0.87},
+        ]}]}],
+    }
+    words = _ocrs_words_from_json(data)
+    assert [w.text for w in words] == ["STUDENT", "NAME:", "DELA"]
+    assert (words[0].x0, words[0].y0, words[0].x1, words[0].y1) == (401.0, 114.0, 448.0, 137.0)
+    assert words[0].conf == 80.0  # ocrs emits no confidence -> neutral default
+    assert words[2].conf == 87.0  # fractional confidence scaled to 0-100
 
 
 def test_empty_words():

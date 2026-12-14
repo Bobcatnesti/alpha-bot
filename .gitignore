@@ -7,6 +7,7 @@
 # Personal data: uploaded SAIs, browser profiles, databases
 data/
 test-data/
+.tools/
 uploads/
 browser-profile/
 *.png

@@ -58,6 +58,7 @@ class Config:
     teams_url: str = "https://teams.microsoft.com/"
     ocr_engine: str = "auto"
     tesseract_cmd: str = ""
+    ocrs_cmd: str = ""
     ocr_min_field_confidence: float = 70.0
     scrape_enabled: bool = False
     scrape_headless: bool = True
@@ -113,6 +114,7 @@ def load_config() -> Config:
         teams_url=os.getenv("TEAMS_URL", "https://teams.microsoft.com/"),
         ocr_engine=os.getenv("OCR_ENGINE", "auto").strip().lower(),
         tesseract_cmd=os.getenv("TESSERACT_CMD", ""),
+        ocrs_cmd=os.getenv("OCRS_CMD", ""),
         ocr_min_field_confidence=float(os.getenv("OCR_MIN_FIELD_CONFIDENCE", "70") or 70),
         scrape_enabled=_bool("SCRAPE_ENABLED", False),
         scrape_headless=_bool("SCRAPE_HEADLESS", True),

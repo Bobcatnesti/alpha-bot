@@ -15,8 +15,10 @@ right-hand column.
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 import shutil
+import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -424,21 +426,96 @@ def _rapid_words(image: Image.Image) -> list[WordBox]:
     return words
 
 
+def _ocrs_executable(cfg: Config) -> str | None:
+    if cfg.ocrs_cmd:
+        return cfg.ocrs_cmd if Path(cfg.ocrs_cmd).exists() or shutil.which(cfg.ocrs_cmd) else None
+    found = shutil.which("ocrs")
+    if found:
+        return found
+    for cand in (Path(".tools/ocrs/bin/ocrs.exe"), Path(".tools/ocrs/bin/ocrs")):
+        if cand.exists():
+            return str(cand)
+    return None
+
+
+def ocrs_available(cfg: Config) -> bool:
+    return _ocrs_executable(cfg) is not None
+
+
+def _ocrs_words_from_json(data: object) -> list[WordBox]:
+    """Parse ocrs --json output: paragraphs -> lines -> words[{text, vertices}]."""
+    words: list[WordBox] = []
+    if not isinstance(data, dict):
+        return words
+    for para in data.get("paragraphs", []) or []:
+        for line in para.get("lines", []) or []:
+            for w in line.get("words", []) or []:
+                text = str(w.get("text", "")).strip()
+                verts = w.get("vertices") or []
+                if not text or len(verts) < 2:
+                    continue
+                try:
+                    xs = [float(p[0]) for p in verts]
+                    ys = [float(p[1]) for p in verts]
+                except (TypeError, ValueError, IndexError):
+                    continue
+                conf_raw = w.get("confidence", 80)
+                try:
+                    conf = float(conf_raw)
+                except (TypeError, ValueError):
+                    conf = 80.0
+                if 0 <= conf <= 1:
+                    conf *= 100
+                words.append(WordBox(text, min(xs), min(ys), max(xs), max(ys), conf))
+    return words
+
+
+def _ocrs_words(image: Image.Image, cfg: Config) -> list[WordBox]:
+    exe = _ocrs_executable(cfg)
+    if exe is None:
+        raise EngineUnavailable("ocrs binary not found (set OCRS_CMD or install ocrs-cli)")
+    with tempfile.TemporaryDirectory() as td:
+        img_path = Path(td) / "img.png"
+        out_path = Path(td) / "out.json"
+        image.save(img_path)
+        try:
+            proc = subprocess.run(
+                [exe, str(img_path), "--json", "-o", str(out_path)],
+                capture_output=True, text=True, timeout=180, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise EngineUnavailable(str(exc)) from exc
+        if proc.returncode != 0 or not out_path.exists():
+            raise EngineUnavailable((proc.stderr or "ocrs failed")[:200])
+        try:
+            data = json.loads(out_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise EngineUnavailable(f"bad ocrs json: {exc}") from exc
+    return _ocrs_words_from_json(data)
+
+
 def _engine_words(engine: str, image: Image.Image, cfg: Config) -> list[WordBox]:
     if engine == "tesseract":
         return _tesseract_words(image, cfg)
     if engine == "rapid":
         return _rapid_words(image)
+    if engine == "ocrs":
+        return _ocrs_words(image, cfg)
     raise EngineUnavailable(f"unknown engine {engine!r}")
 
 
 def _engine_order(cfg: Config) -> list[str]:
     avail_t = tesseract_available(cfg)
     avail_r = rapid_available()
+    avail_o = ocrs_available(cfg)
     if cfg.ocr_engine == "tesseract":
         return ["tesseract"] if avail_t else []
     if cfg.ocr_engine == "rapid":
         return ["rapid"] if avail_r else []
+    if cfg.ocr_engine == "ocrs":
+        return ["ocrs"] if avail_o else []
+    # auto: tesseract -> rapid. ocrs is opt-in (OCR_ENGINE=ocrs) so rescue
+    # attempts don't pay a third engine's subprocess cost by default.
     order: list[str] = []
     if avail_t:
         order.append("tesseract")
@@ -581,8 +658,8 @@ def extract_sai_sync(image_path: str | Path, cfg: Config) -> ExtractedSAI:
 
     def variants_for(engine: str) -> list[str]:
         names = [name for name, _ in var_list]
-        if engine == "rapid":
-            # RapidOCR's detector handles small rotations natively; skip the
+        if engine in {"rapid", "ocrs"}:
+            # Their detectors handle small rotations natively; skip the
             # ±5°/±10° deskews, keep quarter-turns for sideways/upside-down.
             names = [n for n in names if not (n.startswith("rot+") or n.startswith("rot-"))]
         return names
