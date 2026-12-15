@@ -248,6 +248,21 @@ for the admin; all variants run on copies.
    (configurable, default ≈60s/upload) and ordered by expected payoff so dirty
    photos usually resolve in the first few variants; the OCR queue runs at most
    2 concurrent jobs and the student gets an immediate "reading your SAI…" ack.
+10. **VLM rescue pass (production performance path):** for photos that remain
+    🔴/unrecoverable after steps 3–8 (e.g. extreme blur), an optional small
+    vision-language model can extract the identity fields directly by prompt
+    (JSON-only response, then the same validators/cross-checks). Production
+    serving is **llama.cpp (`llama-server`), not Ollama**: Ollama is only the
+    dev/eval convenience for trying models; prod gains come from llama.cpp
+    itself — CUDA/Vulkan/SYCL builds, AVX-512 CPU kernels, quantized GGUF
+    weights (SmolVLM/Qwen2.5-VL class), persistent model + KV-cache residency,
+    flash-attention, KV-cache quantization, and bounding vision tokens
+    (`--image-max-tokens` + downscaled uploads) which dominate VLM latency.
+    The VLM runs as a separate local service (GPU machine if available),
+    called only on rescue candidates (bounded share of uploads) with a strict
+    timeout; its JSON becomes one more ensemble candidate — never an
+    auto-approval. Same GGUF weights are reused between eval (Ollama) and
+    prod (llama.cpp) so benchmark results carry over.
 
 ## 8. Non-standard (dirty phone photo) handling
 
@@ -453,6 +468,7 @@ Auto-bounced (§8 🔴) images: deleted immediately, audit metadata only.
 | Scrape account flagged / MFA wall | Persistent human-logged-in profile, rate limits, instant fallback to manual |
 | Admin bottleneck at enrollment peak | Extension tier, preset reasons, task claiming by any admin |
 | Bot offline | Watchdog restart + DB-persisted state + startup recovery; Phase 2 failover |
+| VLM rescue latency/cost on CPU-only nodes | VLM is opt-in rescue-only (llama.cpp server, bounded timeout, vision-token cap); traditional OCR path unaffected when disabled |
 | Personal-data exposure | §13 (local-only, minimization, 30-day deletion, git-ignore discipline) |
 
 ## 17. Open defaults (changeable in `.env`, none block the build)
