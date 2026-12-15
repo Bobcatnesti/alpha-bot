@@ -430,6 +430,15 @@ Auto-bounced (§8 🔴) images: deleted immediately, audit metadata only.
   18/20 (receipt-unflipped and cropped-top wrongly assisted), field recovery
   52/102 hits, and slowest overall (2,036s vs 1,460s RapidOCR, 410s ocrs) with a
   systematic branch miss. Verdict: not adopted; stays opt-in (`OCR_ENGINE=paddle`).
+  **Small-VLM benchmark (Qwen2.5-VL-3B via Ollama, 9 dirty + 1 wrong-doc subset):**
+  31/54 exact field hits vs RapidOCR 28/54, PaddleOCR 24/54, ocrs 14/54 on the same
+  subset — the VLM wins where traditional OCR fails (blur_r3: name/number/term
+  recovered; rot-12° and perspective mostly recovered) and correctly returns empty
+  for receipt-covered and destroyed-blur photos; union with RapidOCR reaches 37/54.
+  Caveat: it hallucinated 2 fields on a school ID card, so in production it runs
+  rescue-only (llama.cpp, §7.10) behind SAI-structure checks + validators + admin
+  approval, never as standalone classifier. CPU latency here was ~3 min/image on a
+  shared machine; prod perf comes from GPU backend/vision-token caps.
 - **Manual QA matrix:** DM-open and DM-closed students; stapled-receipt photo;
   reject→re-upload loop; wrong/expired code; reissue; extension fill + auto-Mark-Sent
   on Teams; extension absent (manual path); scrape with expired session (fallback
