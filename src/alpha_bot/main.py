@@ -69,6 +69,12 @@ class AlphaBot(commands.Bot):
         any missing code task / forum post for records orphaned by a crash."""
         from .cogs.code_tasks import CodeTaskView, create_code_task
         from .cogs.review import ReviewView, create_review_post
+        from .cogs import forum as forum_mod
+
+        try:
+            await forum_mod.sync_forum_post_tags(self)
+        except Exception:
+            log.warning("forum tag sync failed", exc_info=True)
 
         for verification in await self.repo.list_by_states((st.AWAITING_REVIEW,)):
             if (
