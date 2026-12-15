@@ -47,25 +47,31 @@ def _payload_for(executor: str, vid: str, recipient: str, code: str) -> CodeTask
 
 
 def build_task_embed(verification: Verification, payload: CodeTaskPayload, status: str) -> discord.Embed:
-    embed = discord.Embed(
-        title=f"Teams code task {verification.id}",
-        description=(
-            f"Student: <@{verification.discord_user_id}>\n"
-            f"Executor: **{payload.executor}** • Target: **Teams** • Status: **{status}**"
-        ),
-        color=discord.Color.blurple(),
-    )
-    embed.add_field(name="Send to (school Teams account)", value=f"`{payload.recipient}`", inline=False)
-    embed.add_field(name="Message to send", value=f"```\n{payload.message}\n```", inline=False)
-    if payload.executor == "manual":
-        steps = "1. Open Teams → New chat → paste the address above.\n2. Paste the message.\n3. Press **Send**.\n4. Click **Mark Sent** here."
-    elif payload.executor == "extension":
-        steps = "1. Click the Teams button below.\n2. The extension fills the chat — verify it's the right person.\n3. Press **Send** in Teams. The extension will mark this task sent automatically."
+    lowered = status.lower()
+    if "verified" in lowered:
+        color = discord.Color.green()
+    elif "expired" in lowered or "locked" in lowered:
+        color = discord.Color.red()
+    elif "awaiting" in lowered:
+        color = discord.Color.orange()
     else:
-        steps = "Press **Auto-send (scrape)** — the bot sends via Teams itself. On failure it falls back to a manual task."
-    embed.add_field(name="Instructions", value=steps, inline=False)
+        color = discord.Color.blurple()
+    embed = discord.Embed(
+        title=f"Teams code · {verification.id}",
+        description=f"<@{verification.discord_user_id}> · **{status}**",
+        color=color,
+    )
+    embed.add_field(name="Recipient", value=f"`{payload.recipient}`", inline=False)
+    embed.add_field(name="Message", value=f"```\n{payload.message}\n```", inline=False)
+    if payload.executor == "manual":
+        steps = "Teams → New chat → paste address + message → **Send** → **Mark Sent**"
+    elif payload.executor == "extension":
+        steps = "Open Teams below → verify person → **Send** (extension auto-marks)"
+    else:
+        steps = "**Auto-send (scrape)** lets the bot send it — fallback is manual below."
+    embed.add_field(name="Send via Teams", value=steps, inline=False)
     if verification.code_expires_at:
-        embed.set_footer(text=f"Code expires at {verification.code_expires_at} (UTC)")
+        embed.set_footer(text=f"Expires {verification.code_expires_at} (UTC)")
     return embed
 
 

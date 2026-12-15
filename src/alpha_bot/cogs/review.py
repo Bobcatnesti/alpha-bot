@@ -34,7 +34,21 @@ REJECT_PRESETS = {
     "RECEIPT_COVERING": "The stapled receipt covers the top fields. Please flip/fold it over behind the page (don't remove the staple) so the name, number, and email lines are visible.",
     "GLARE": "There's too much glare/shadow to read. Please retake in even light.",
     "UNREADABLE": "We couldn't read your photo. Please retake it following the photo guide.",
+    "FAKE": "We couldn't verify this SAI — it looks edited. Please upload a photo of the original invoice paper.",
 }
+
+# (code, picker label, emoji) — shown as a dropdown before rejecting/retaking,
+# so the admin always gives the student a clear reason.
+REASON_CHOICES: list[tuple[str, str, str]] = [
+    ("BLURRY", "Blurry / unreadable photo", "📷"),
+    ("CROPPED", "Top cropped off", "✂️"),
+    ("RECEIPT_COVERING", "Receipt covering fields", "🧾"),
+    ("WRONG_DOCUMENT", "Wrong document", "🪪"),
+    ("GLARE", "Glare / shadow", "☀️"),
+    ("UNREADABLE", "Can't read it", "🤷"),
+    ("FAKE", "Looks edited / fake", "🚫"),
+    ("OTHER", "Other (type your reason)", "✍️"),
+]
 
 
 def _flag(conf: float, present: bool) -> str:
@@ -49,13 +63,12 @@ def _flag(conf: float, present: bool) -> str:
 
 def build_review_embed(verification: Verification, duplicates: list[Verification] | None = None,
                        decided: str | None = None) -> discord.Embed:
-    route_emoji = {"standard": "🟢 STANDARD", "assisted": "🟡 ADMIN-ASSISTED"}.get(
-        verification.image_route or "", ""
-    )
-    title = f"SAI Review {verification.id} {route_emoji}".strip()
-    embed = discord.Embed(title=title, color=discord.Color.blurple())
-    embed.set_author(name=f"{verification.discord_user_id}", icon_url=None)
-    lines = []
+    """Minimalist review card: clean fields, problems flagged inline."""
+    assisted = verification.image_route == "assisted"
+    color = discord.Color.orange() if assisted else discord.Color.green()
+    title = f"SAI Review · {verification.id}" + (" · needs manual check" if assisted else "")
+    embed = discord.Embed(title=title, color=color)
+    embed.description = decided or f"For <@{verification.discord_user_id}>"
     values = {
         "student_name": verification.student_name,
         "student_number": verification.student_number,
@@ -64,25 +77,26 @@ def build_review_embed(verification: Verification, duplicates: list[Verification
         "school_year_term": verification.school_year_term,
         "branch": verification.branch,
     }
+    short_labels = {
+        "student_name": "Name", "student_number": "Number", "school_email": "Email",
+        "program": "Program", "school_year_term": "Term", "branch": "Branch",
+    }
     conf = verification.ocr_confidence or {}
-    for key, label in FIELD_LABELS:
-        value = values[key] or "—"
-        if verification.edited_by_admin:
-            marker = "✏️"
+    for key, _orig_label in FIELD_LABELS:
+        raw = values[key]
+        if not raw:
+            shown = "⚠️ —"
+        elif key != "branch" and conf.get(key, 100.0) < 45 and not verification.edited_by_admin:
+            shown = f"⚠️ {raw}"
+        elif verification.edited_by_admin:
+            shown = f"{raw} ✏️"
         else:
-            marker = _flag(conf.get(key, 0.0), bool(values[key]))
-        lines.append(f"**{label}:** {marker} `{value}`")
-    embed.description = "\n".join(lines)
+            shown = raw
+        embed.add_field(name=short_labels[key], value=shown, inline=True)
     if duplicates:
-        warn = "\n".join(
-            f"⚠️ Possible duplicate: `{d.id}` (user {d.discord_user_id}, state `{d.state}`)"
-            for d in duplicates
-        )
-        embed.add_field(name="Duplicates", value=warn, inline=False)
-    if verification.image_route == "assisted":
-        embed.add_field(name="Note", value="OCR struggled with this photo — please read the image and fix fields with **Edit** if needed.", inline=False)
-    if decided:
-        embed.set_footer(text=decided)
+        warn = "\n".join(f"⚠️ `{d.id}` · {d.state}" for d in duplicates)
+        embed.add_field(name="Possible duplicate", value=warn, inline=False)
+    embed.set_footer(text="Compare with the photo · auto-deletes in 30 days")
     return embed
 
 
@@ -97,7 +111,7 @@ async def create_review_post(bot: AlphaBot, vid: str, image_path: Path) -> disco
     member_ref = f"<@{verification.discord_user_id}>"
     view = ReviewView(bot, vid)
     # Primary surface: admin forum post (review + later code task in one thread).
-    if bot.config.forum_channel_id and not verification.forum_thread_id:
+    if bot.config.forum_channel_id:
         embed.set_image(url="attachment://sai.jpg")
         thread = await forum.create_forum_review_post(
             bot, verification, embed,
@@ -145,12 +159,12 @@ async def _stamp_review(bot: AlphaBot, verification: Verification, text: str) ->
 
 
 class ReviewEditModal(discord.ui.Modal, title="Edit extracted fields"):
+    # Discord modals allow at most 5 components — Branch stays as OCR'd.
     student_name = discord.ui.TextInput(label="Student Name", max_length=100)
     student_number = discord.ui.TextInput(label="Student Number", max_length=45)
     school_email = discord.ui.TextInput(label="MS Office Email", max_length=120)
     program = discord.ui.TextInput(label="Program / Year Level", max_length=80)
     school_year_term = discord.ui.TextInput(label="School Year & Term", max_length=80)
-    branch = discord.ui.TextInput(label="Branch", required=False, max_length=80)
 
     def __init__(self, bot: AlphaBot, vid: str, verification: Verification):
         super().__init__()
@@ -161,7 +175,6 @@ class ReviewEditModal(discord.ui.Modal, title="Edit extracted fields"):
         self.school_email.default = verification.school_email or None
         self.program.default = verification.program or None
         self.school_year_term.default = verification.school_year_term or None
-        self.branch.default = verification.branch or None
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         if not common.is_admin(interaction.user, self.bot):
@@ -175,7 +188,6 @@ class ReviewEditModal(discord.ui.Modal, title="Edit extracted fields"):
             school_email=normalize_email(self.school_email.value),
             program=self.program.value.strip(),
             school_year_term=self.school_year_term.value.strip(),
-            branch=self.branch.value.strip(),
             edited_by_admin=True,
         )
         await common.audit(self.bot, self.vid, "admin", "fields_edited", {"by": interaction.user.id})
@@ -194,18 +206,69 @@ class ReviewEditModal(discord.ui.Modal, title="Edit extracted fields"):
         await interaction.followup.send("Fields updated. Use **Approve** when ready.", ephemeral=True)
 
 
-class RejectModal(discord.ui.Modal, title="Reject — reason sent to the student"):
+async def _apply_reason_action(bot: AlphaBot, vid: str, admin_user, mode: str, friendly: str) -> bool:
+    """Shared reject/retake logic: transition + stamp + notify student + forum stage."""
+    verification = await bot.repo.get_verification(vid)
+    if mode == "reject":
+        moved = await bot.repo.transition(
+            vid, st.AWAITING_REVIEW, st.REJECTED,
+            rejection_reason=friendly, reviewed_by=admin_user.id, reviewed_at=now_iso(),
+        )
+        if not moved:
+            return False
+        await common.audit(bot, vid, "admin", "rejected", {"reason": friendly})
+        if verification is not None:
+            await _stamp_review(bot, verification, f"Rejected by {admin_user} — {friendly[:120]}")
+            await forum.set_forum_stage(bot, verification, "rejected")
+            await common.send_dm(
+                bot, verification.discord_user_id,
+                embed=discord.Embed(
+                    title="Verification rejected",
+                    description=f"Reason: {friendly}\n\nPlease send a new photo here when ready.",
+                    color=discord.Color.red(),
+                ),
+            )
+        return True
+    # mode == "retake": back to awaiting_sai so the student can re-upload in-place.
+    moved = await bot.repo.transition(
+        vid, st.AWAITING_REVIEW, st.AWAITING_SAI,
+        rejection_reason=friendly, reviewed_by=admin_user.id, reviewed_at=now_iso(),
+    )
+    if not moved:
+        return False
+    await common.audit(bot, vid, "admin", "retake_requested", {"reason": friendly})
+    if verification is not None:
+        await _stamp_review(bot, verification, f"Retake requested by {admin_user} — {friendly[:120]}")
+        await forum.set_forum_stage(bot, verification, "uploaded")
+        embed = discord.Embed(
+            title="Please retake your photo",
+            description=f"Reason: {friendly}\n\nSend a new photo here when ready.",
+            color=discord.Color.orange(),
+        )
+        notified = False
+        if verification.thread_id:
+            thread = bot.get_channel(verification.thread_id)
+            if isinstance(thread, (discord.TextChannel, discord.Thread)):
+                await thread.send(embed=embed)
+                notified = True
+        if not notified:
+            await common.send_dm(bot, verification.discord_user_id, embed=embed)
+    return True
+
+
+class ReasonModal(discord.ui.Modal):
     reason = discord.ui.TextInput(
-        label="Reason code or text",
-        placeholder="BLURRY / CROPPED / WRONG_DOCUMENT / RECEIPT_COVERING / GLARE / UNREADABLE — or your own words",
+        label="Reason",
+        placeholder="e.g. The photo is too blurry to read the student number…",
         style=discord.TextStyle.paragraph,
         max_length=500,
     )
 
-    def __init__(self, bot: AlphaBot, vid: str):
-        super().__init__()
+    def __init__(self, bot: AlphaBot, vid: str, mode: str):
+        super().__init__(title="Reject with reason" if mode == "reject" else "Request clearer photo — reason")
         self.bot = bot
         self.vid = vid
+        self.mode = mode
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         if not common.is_admin(interaction.user, self.bot):
@@ -215,27 +278,44 @@ class RejectModal(discord.ui.Modal, title="Reject — reason sent to the student
         raw = self.reason.value.strip()
         code = raw.split()[0].strip(":").upper() if raw.split() else ""
         friendly = REJECT_PRESETS.get(code, raw)
-        moved = await self.bot.repo.transition(
-            self.vid, st.AWAITING_REVIEW, st.REJECTED,
-            rejection_reason=friendly, reviewed_by=interaction.user.id, reviewed_at=now_iso(),
-        )
-        if not moved:
-            await interaction.followup.send("This review is no longer pending.", ephemeral=True)
+        ok = await _apply_reason_action(self.bot, self.vid, interaction.user, self.mode, friendly)
+        if ok:
+            msg = "Rejected — the student has been notified." if self.mode == "reject" else "Retake requested — the student has been notified."
+        else:
+            msg = "This review is no longer pending."
+        await interaction.followup.send(msg, ephemeral=True)
+
+
+class ReasonPickerView(discord.ui.View):
+    """Dropdown of preset reasons (plus custom) shown before reject/retake."""
+
+    def __init__(self, bot: AlphaBot, vid: str, mode: str):
+        super().__init__(timeout=120)
+        self.bot = bot
+        self.vid = vid
+        self.mode = mode
+        self.pick.placeholder = "Choose a reason…"
+
+    @discord.ui.select(options=[
+        discord.SelectOption(label=label, value=code, emoji=emoji)
+        for code, label, emoji in REASON_CHOICES
+    ])
+    async def pick(self, interaction: discord.Interaction, select: discord.ui.Select) -> None:
+        if not common.is_admin(interaction.user, self.bot):
+            await interaction.response.send_message("Admins only.", ephemeral=True)
             return
-        await common.audit(self.bot, self.vid, "admin", "rejected", {"reason": friendly})
-        verification = await self.bot.repo.get_verification(self.vid)
-        if verification is not None:
-            await _stamp_review(self.bot, verification, f"Rejected by {interaction.user} — {friendly[:120]}")
-            await common.send_dm(
-                self.bot, verification.discord_user_id,
-                embed=discord.Embed(
-                    title="Verification photo needs fixing",
-                    description=f"{friendly}\n\nPlease send a new photo here when ready.",
-                    color=discord.Color.orange(),
-                ),
-            )
-        await forum.set_forum_stage(self.bot, verification, "rejected")
-        await interaction.followup.send("Rejected — the student has been notified.", ephemeral=True)
+        code = (select.values or ["OTHER"])[0]
+        if code == "OTHER":
+            await interaction.response.send_modal(ReasonModal(self.bot, self.vid, self.mode))
+            return
+        await interaction.response.defer(ephemeral=True)
+        friendly = REJECT_PRESETS.get(code, code)
+        ok = await _apply_reason_action(self.bot, self.vid, interaction.user, self.mode, friendly)
+        if ok:
+            msg = "Rejected — the student has been notified." if self.mode == "reject" else "Retake requested — the student has been notified."
+        else:
+            msg = "This review is no longer pending."
+        await interaction.followup.send(msg, ephemeral=True)
 
 
 class ReviewView(discord.ui.View):
@@ -246,6 +326,7 @@ class ReviewView(discord.ui.View):
         self.approve.custom_id = f"alpha:review:{vid}:approve"
         self.edit.custom_id = f"alpha:review:{vid}:edit"
         self.reject.custom_id = f"alpha:review:{vid}:reject"
+        self.retake.custom_id = f"alpha:review:{vid}:retake"
 
     async def _guard(self, interaction: discord.Interaction) -> bool:
         if not common.is_admin(interaction.user, self.bot):
@@ -298,8 +379,20 @@ class ReviewView(discord.ui.View):
             return
         await interaction.response.send_modal(ReviewEditModal(self.bot, self.vid, verification))
 
-    @discord.ui.button(label="Reject", style=discord.ButtonStyle.danger, emoji="🚫")
+    @discord.ui.button(label="Reject with reason", style=discord.ButtonStyle.danger, emoji="🚫")
     async def reject(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if not await self._guard(interaction):
             return
-        await interaction.response.send_modal(RejectModal(self.bot, self.vid))
+        await interaction.response.send_message(
+            "Why are you rejecting this SAI? The student will receive this reason.",
+            view=ReasonPickerView(self.bot, self.vid, "reject"), ephemeral=True,
+        )
+
+    @discord.ui.button(label="Request clearer photo", style=discord.ButtonStyle.secondary, emoji="📸")
+    async def retake(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if not await self._guard(interaction):
+            return
+        await interaction.response.send_message(
+            "Why do you need a clearer photo? The student will receive this reason.",
+            view=ReasonPickerView(self.bot, self.vid, "retake"), ephemeral=True,
+        )

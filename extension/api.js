@@ -53,5 +53,11 @@
     onTabUpdatedRemove(listener) {
       api.tabs.onUpdated.removeListener(listener);
     },
+    alarmsCreate(name, periodMinutes) {
+      return callAsync(api.alarms.create, api.alarms, [name, { periodInMinutes }]).catch(() => undefined);
+    },
+    onAlarmAdd(listener) {
+      api.alarms.onAlarm.addListener(listener);
+    },
   };
 })();

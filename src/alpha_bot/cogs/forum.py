@@ -63,6 +63,20 @@ async def create_forum_review_post(
     if forum is None:
         return None
     username = await resolve_username(bot, verification)
+    # Retake/re-upload cycle: reuse the existing post with a fresh review message.
+    if verification.forum_thread_id:
+        existing = bot.get_channel(verification.forum_thread_id)
+        if isinstance(existing, discord.Thread):
+            try:
+                await existing.send(
+                    content="New photo received — review below.",
+                    embed=embed, file=file, view=view,
+                )
+            except Exception as exc:
+                log.warning("forum reuse post failed for %s: %s", verification.id, exc)
+                return None
+            await set_forum_stage(bot, verification, "in_review")
+            return existing
     title = stage_title(verification.id, username, "in_review")
     try:
         result = await forum.create_thread(

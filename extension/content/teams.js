@@ -38,6 +38,8 @@
   let filledTo = false;
   let filledMessage = false;
   let sendClicked = false;
+  let sendScheduled = false;
+  let autoSend = false;
   let reported = false;
 
   function firstVisible(selectors) {
@@ -74,6 +76,11 @@
     const id = data.lastTaskId || Object.keys(tasks).pop();
     if (id && tasks[id] && tasks[id].status !== "sent") task = tasks[id];
     if (data.settings?.autoFill === false) task = null; // user opted out
+    autoSend = data.settings?.autoSend === true;
+    // Dashboard/auto-poll payloads may arrive only via the URL fragment when
+    // storage was written by the background poller after this page loaded;
+    // loadTask runs once at startup, and the interval below re-checks fill
+    // state against the already-loaded task.
   }
 
   function clickSuggestion(recipient) {
@@ -101,6 +108,16 @@
         newChatBtn.click();
         return; // next tick the To field should exist
       }
+      if (!toField && !newChatBtn) {
+        // Teams may have opened on Activity/Teams — go to Chat first.
+        const chatBtn =
+          firstVisible(["button[aria-label='Chat']"]) ||
+          [...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "Chat");
+        if (chatBtn) {
+          chatBtn.click();
+          return; // next tick the New Chat button should exist
+        }
+      }
       if (toField) {
         const already = (toField.value || "").toLowerCase().includes(task.recipient.toLowerCase());
         if (!already) insertText(toField, task.recipient);
@@ -119,6 +136,18 @@
         insertText(editor, task.message);
       }
       filledMessage = true;
+    }
+
+    // Auto-send (opt-in): once recipient + message are filled, click Send
+    // ourselves. The send-detection below still verifies the sent bubble
+    // before reporting, so a failed send never marks the task sent.
+    if (autoSend && filledTo && filledMessage && !sendClicked && !sendScheduled) {
+      const sendBtn = firstVisible(SEND_SELECTORS);
+      if (sendBtn) {
+        sendScheduled = true;
+        sendClicked = true;
+        setTimeout(() => sendBtn.click(), 700);
+      }
     }
   }
 

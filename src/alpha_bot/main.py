@@ -46,6 +46,7 @@ class AlphaBot(commands.Bot):
         self.log_channel: discord.TextChannel | None = None
         self._log_ready = False
         self._flush_task: asyncio.Task | None = None
+        self._api_runner = None
 
     async def setup_hook(self) -> None:
         self.config.ensure_dirs()
@@ -57,6 +58,9 @@ class AlphaBot(commands.Bot):
         DISCORD_LOG_HANDLER.set_loop(asyncio.get_running_loop())
         self._flush_task = asyncio.create_task(flush_loop(DISCORD_LOG_HANDLER))
         # NOTE: _recover_views runs on first on_ready (needs populated cache).
+        if self.config.local_api_enabled:
+            from .local_api import start_local_api
+            self._api_runner = await start_local_api(self)
         if self.config.node_mode == "auto":
             self._start_lease_guard()
 
@@ -142,6 +146,8 @@ class AlphaBot(commands.Bot):
         self._lease_task = asyncio.create_task(guard())
 
     async def close(self) -> None:
+        if self._api_runner is not None:
+            await self._api_runner.cleanup()
         if self._flush_task is not None and not self._flush_task.done():
             self._flush_task.cancel()
         if self._lease_task is not None and not self._lease_task.done():

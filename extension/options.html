@@ -2,27 +2,58 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>Alpha Verify — options</title>
+    <title>Alpha Verify — dashboard</title>
     <style>
-      body { font-family: system-ui, sans-serif; margin: 16px; max-width: 420px; }
+      body { font-family: system-ui, sans-serif; margin: 20px; max-width: 640px; color: #1a1d23; }
+      h1 { font-size: 20px; margin-bottom: 4px; }
+      h2 { font-size: 15px; margin-top: 24px; }
       label { display: block; margin: 10px 0; }
+      input[type="text"], input[type="url"], input[type="password"] {
+        width: 100%; padding: 6px 8px; box-sizing: border-box;
+      }
+      button { padding: 6px 12px; cursor: pointer; }
+      .task { border: 1px solid #d5d9e0; border-radius: 8px; padding: 10px 12px; margin: 8px 0; }
+      .task button { margin-top: 6px; }
       .hint { color: #555; font-size: 12px; }
+      #status { min-height: 18px; color: #555; font-size: 13px; }
     </style>
   </head>
   <body>
-    <h1>Alpha Verify — Teams Code Helper</h1>
-    <label>
-      <input type="checkbox" id="autoFill" checked />
-      Auto-fill the Teams recipient + message from a Discord code task
-    </label>
-    <label>
-      <input type="checkbox" id="autoMark" checked />
-      Auto-click “Mark Sent” in Discord after I press Send in Teams
-    </label>
+    <h1>Alpha Verify — Teams code dashboard</h1>
     <p class="hint">
-      This extension never sends a message by itself. You always press Send in
-      Teams. The “Mark Sent” auto-click only clicks the bot's admin button in
-      your Discord tab.
+      This extension fills a Teams chat from a Discord code task. You (or, with
+      Auto-send on, the extension itself) press Send in Teams; the task is then
+      marked sent automatically. The bot must be running with
+      <code>LOCAL_API_ENABLED=true</code> for the task list / auto-send poller.
+    </p>
+
+    <h2>Bot local API</h2>
+    <label>
+      API URL
+      <input type="url" id="apiUrl" value="http://127.0.0.1:8765" />
+    </label>
+    <label>
+      API token (only if LOCAL_API_TOKEN is set on the bot)
+      <input type="password" id="apiToken" placeholder="(loopback only if empty)" />
+    </label>
+    <label>
+      Teams URL
+      <input type="url" id="teamsUrl" value="https://teams.microsoft.com/" />
+    </label>
+    <label><input type="checkbox" id="autoFill" checked /> Auto-fill Teams recipient + message</label>
+    <label><input type="checkbox" id="autoMark" checked /> Auto-click “Mark Sent” in Discord after sending</label>
+    <label><input type="checkbox" id="autoSend" /> <b>Auto-send:</b> poll for tasks, open Teams, fill AND press Send automatically</label>
+
+    <h2>Pending code tasks</h2>
+    <button id="refresh">Refresh tasks</button>
+    <a id="dashLink" href="http://127.0.0.1:8765/" target="_blank" rel="noopener">Open bot dashboard ↗</a>
+    <div id="status"></div>
+    <div id="tasks"></div>
+    <p class="hint">
+      “Send via Teams now” opens Teams with the task payload. With Auto-send on,
+      the message is sent without you pressing anything (recipient is verified
+      against the approved record by the bot; the send is detected before the
+      task is marked sent).
     </p>
     <script src="api.js"></script>
     <script src="options.js"></script>

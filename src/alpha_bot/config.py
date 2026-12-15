@@ -63,6 +63,9 @@ class Config:
     ocr_min_field_confidence: float = 70.0
     scrape_enabled: bool = False
     scrape_headless: bool = True
+    local_api_enabled: bool = False
+    local_api_token: str = ""
+    local_api_port: int = 8765
     vlm_enabled: bool = False
     vlm_url: str = "http://127.0.0.1:11434/v1/chat/completions"
     vlm_model: str = "qwen2.5vl:3b"
@@ -125,6 +128,9 @@ def load_config() -> Config:
         ocr_min_field_confidence=float(os.getenv("OCR_MIN_FIELD_CONFIDENCE", "70") or 70),
         scrape_enabled=_bool("SCRAPE_ENABLED", False),
         scrape_headless=_bool("SCRAPE_HEADLESS", True),
+        local_api_enabled=_bool("LOCAL_API_ENABLED", False),
+        local_api_token=os.getenv("LOCAL_API_TOKEN", ""),
+        local_api_port=_int("LOCAL_API_PORT", 8765),
         vlm_enabled=_bool("VLM_ENABLED", False),
         vlm_url=os.getenv("VLM_URL", "http://127.0.0.1:11434/v1/chat/completions"),
         vlm_model=os.getenv("VLM_MODEL", "qwen2.5vl:3b"),
