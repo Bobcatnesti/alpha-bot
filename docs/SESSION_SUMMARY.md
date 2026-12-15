@@ -87,7 +87,7 @@ extension/           MV3 extension: api.js (chrome/browser wrapper), background.
                      manifest.firefox.json (Firefox event-page background)
 scripts/             setup_server.py (provisioning), generate_synthetic_sai.py,
                      run_synthetic_eval.py, watchdog ps1/systemd samples
-tests/               53 unit tests (repo, OCR extraction/quality, forum, local API, cleanup posts…)
+tests/               55 unit tests (repo, OCR extraction/quality, forum, local API, cleanup posts…)
 docs/SETUP.md        Full setup/ops guide · PLAN.md = design · this file = session state
 test-data/           Generated synthetic datasets (git-ignored, regenerable)
 .env                   Local secrets/config (git-ignored): token present, guild/role/channel IDs set
@@ -198,7 +198,7 @@ a school-ID wrong-doc, so never standalone).
 
 ## 9. Deep-link migration + auto-delete posts (completed after compaction)
 
-Done and unit-tested (53 tests pass; `node --check` clean; Ruff clean):
+Done and unit-tested (55 tests pass; `node --check` clean; Ruff clean):
 
 1. `extension/content/teams.js`: deep-link parsing from `location.search` and
    the SPA hash (`/v2/#/l/chat/0/0?users=…&message=…`); `adoptPrefilled()`
@@ -246,6 +246,12 @@ bot shell sessions die at the 30-min tool timeout — restart with `uv run --ext
 - Modals allow **≤5 components** (Edit modal dropped the Branch field for this).
 - `ForumChannel.create_thread` returns `ThreadWithMessage` (use `.thread`), and the
   creation API is `guild.create_forum(...)` (not `create_forum_channel`); forum tags capped at 5.
+- `Thread.edit()` takes **`applied_tags=`**, not `tags=` — the wrong kwarg raised
+  `TypeError` swallowed at debug level, so NO forum tag was ever applied until
+  fixed (`applied_tags` at creation + one combined name/tag edit + startup
+  `sync_forum_post_tags()` repair pass; live-proven on the 3 Verified posts).
+  `ForumChannel.archived_threads` is also a method returning an async iterator,
+  not a property. Rejected has no tag (5-tag cap) — title-only 🚫.
 - Channel overwrites containing permission bits the bot itself lacks → **403** whole-call failures.
 - `discord.py` `create_role`/`PermissionOverwrite` take keyword-only/strict names
   (`create_public_threads`, not `create_threads`).
