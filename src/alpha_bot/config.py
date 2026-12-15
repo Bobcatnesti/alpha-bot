@@ -62,6 +62,11 @@ class Config:
     ocr_min_field_confidence: float = 70.0
     scrape_enabled: bool = False
     scrape_headless: bool = True
+    vlm_enabled: bool = False
+    vlm_url: str = "http://127.0.0.1:11434/v1/chat/completions"
+    vlm_model: str = "qwen2.5vl:3b"
+    vlm_timeout_seconds: int = 180
+    vlm_max_image_side: int = 1280
     data_dir: Path = Path("data")
     db_path: Path = Path("data/alpha_bot.db")
     log_level: str = "INFO"
@@ -118,6 +123,11 @@ def load_config() -> Config:
         ocr_min_field_confidence=float(os.getenv("OCR_MIN_FIELD_CONFIDENCE", "70") or 70),
         scrape_enabled=_bool("SCRAPE_ENABLED", False),
         scrape_headless=_bool("SCRAPE_HEADLESS", True),
+        vlm_enabled=_bool("VLM_ENABLED", False),
+        vlm_url=os.getenv("VLM_URL", "http://127.0.0.1:11434/v1/chat/completions"),
+        vlm_model=os.getenv("VLM_MODEL", "qwen2.5vl:3b"),
+        vlm_timeout_seconds=_int("VLM_TIMEOUT_SECONDS", 180),
+        vlm_max_image_side=_int("VLM_MAX_IMAGE_SIDE", 1280),
         data_dir=data_dir,
         db_path=Path(os.getenv("DB_PATH", str(data_dir / "alpha_bot.db"))),
         log_level=os.getenv("LOG_LEVEL", "INFO").upper(),

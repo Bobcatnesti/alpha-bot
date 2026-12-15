@@ -14,12 +14,16 @@ right-hand column.
 
 from __future__ import annotations
 
+import base64
 import importlib.util
+import io
 import json
 import re
 import shutil
 import subprocess
 import tempfile
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -684,6 +688,83 @@ def _merge_candidates(candidates: list[ExtractedSAI], cfg: Config) -> ExtractedS
     return merged
 
 
+VLM_FIELDS = ("student_name", "student_number", "school_email", "program", "school_year_term", "branch")
+VLM_PROMPT = (
+    "This is a photo of a Student Assessment Invoice (top section) or possibly another document. "
+    "Extract these fields exactly as printed: student_name, student_number, school_email, program, "
+    "school_year_term, branch. If the document is not a Student Assessment Invoice or a field is not "
+    "visible, use an empty string. Return ONLY a JSON object with those keys. No explanation."
+)
+
+
+def _parse_vlm_json(text: str) -> dict[str, str]:
+    """Extract the first JSON object from a VLM response; keep known fields."""
+    m = re.search(r"\{.*\}", text or "", re.S)
+    if not m:
+        return {}
+    try:
+        data = json.loads(m.group(0))
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: str(data.get(k, "")).strip() for k in VLM_FIELDS if str(data.get(k, "")).strip()}
+
+
+def _vlm_fields_from_response(data: object) -> dict[str, str]:
+    """OpenAI-compatible chat response -> fields dict (pure, unit-testable)."""
+    try:
+        content = data["choices"][0]["message"]["content"]  # type: ignore[index]
+    except (TypeError, KeyError, IndexError):
+        return {}
+    return _parse_vlm_json(str(content))
+
+
+def _vlm_candidate(image_path: str | Path, cfg: Config) -> ExtractedSAI | None:
+    """One VLM rescue attempt via an OpenAI-compatible vision endpoint.
+
+    Production target is llama.cpp `llama-server` (same API); Ollama's
+    /v1/chat/completions works too for local evaluation. Raises
+    EngineUnavailable on any transport/parse failure (rescue is optional).
+    """
+    image = load_image(image_path)
+    if max(image.size) > cfg.vlm_max_image_side:
+        image.thumbnail((cfg.vlm_max_image_side, cfg.vlm_max_image_side), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    image.convert("RGB").save(buf, format="JPEG", quality=85)
+    data_uri = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+    payload = json.dumps({
+        "model": cfg.vlm_model,
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": VLM_PROMPT},
+            {"type": "image_url", "image_url": {"url": data_uri}},
+        ]}],
+        "temperature": 0,
+        "max_tokens": 300,
+    }).encode()
+    req = urllib.request.Request(
+        cfg.vlm_url, data=payload, headers={"Content-Type": "application/json"}, method="POST"
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=cfg.vlm_timeout_seconds) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
+        raise EngineUnavailable(f"vlm request failed: {exc}") from exc
+    raw_fields = _vlm_fields_from_response(data)
+    if not raw_fields:
+        return None
+    extracted = ExtractedSAI(engine="vlm", variant="rescue")
+    for key, value in raw_fields.items():
+        fake = WordBox(value, 0, 0, 1, 1, 70.0)
+        extracted.fields[key] = _clean_value(key, [fake])
+        extracted.confidences[key] = 70.0
+        if key in _LABEL_KEYS:
+            extracted.labels_found.add(key)
+    _apply_corrections(extracted, cfg)
+    extracted.score = _score(extracted, cfg)
+    return extracted
+
+
 def extract_sai_sync(image_path: str | Path, cfg: Config) -> ExtractedSAI:
     """Automated rescue pipeline (see PLAN.md §7):
 
@@ -694,8 +775,6 @@ def extract_sai_sync(image_path: str | Path, cfg: Config) -> ExtractedSAI:
     """
     image = load_image(image_path)
     engines = _engine_order(cfg)
-    if not engines:
-        return ExtractedSAI(engine="none")
     var_list = variants(image)
     var_dict = dict(var_list)
     candidates: list[ExtractedSAI] = []
@@ -741,8 +820,18 @@ def extract_sai_sync(image_path: str | Path, cfg: Config) -> ExtractedSAI:
             if got is not None and _acceptable(got, cfg):
                 return got
 
-    if candidates:
-        return _merge_candidates(candidates, cfg)
+    merged = _merge_candidates(candidates, cfg) if candidates else None
+    if cfg.vlm_enabled and (merged is None or not _acceptable(merged, cfg)):
+        # Final rescue: small VLM via llama-server/Ollama OpenAI-compatible API.
+        try:
+            vlm = _vlm_candidate(image_path, cfg)
+        except EngineUnavailable:
+            vlm = None
+        if vlm is not None and vlm.fields:
+            candidates.append(vlm)
+            return _merge_candidates(candidates, cfg)
+    if merged is not None:
+        return merged
     return ExtractedSAI(engine="none")
 
 

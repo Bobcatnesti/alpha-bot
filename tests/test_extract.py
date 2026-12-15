@@ -8,6 +8,8 @@ from alpha_bot.ocr.extract import (
     _merge_candidates,
     _ocrs_words_from_json,
     _paddle_words_from_result,
+    _parse_vlm_json,
+    _vlm_fields_from_response,
     _snap_email_domain,
     extract_from_words,
 )
@@ -134,6 +136,21 @@ def test_paddle_result_parsing():
     assert words[1].conf == 87.0
     assert _paddle_words_from_result(None) == []
     assert _paddle_words_from_result([None]) == []
+
+
+def test_vlm_response_parsing():
+    data = {"choices": [{"message": {"content": (
+        '```json\n{"student_name": "DELA CRUZ, JUAN D.", "student_number": "02100000011", '
+        '"school_email": "delacruz.000011@ortigas-cainta.sti.edu.ph", "program": "BSIT, 1st Year", '
+        '"school_year_term": "", "branch": "ORTIGAS-CAINTA", "unknown_field": "ignored"}\n```'
+    )}}]}
+    fields = _vlm_fields_from_response(data)
+    assert fields["student_name"] == "DELA CRUZ, JUAN D."
+    assert fields["branch"] == "ORTIGAS-CAINTA"
+    assert "school_year_term" not in fields  # empty dropped
+    assert "unknown_field" not in fields
+    assert _parse_vlm_json("no json here") == {}
+    assert _vlm_fields_from_response({}) == {}
 
 
 def test_empty_words():
