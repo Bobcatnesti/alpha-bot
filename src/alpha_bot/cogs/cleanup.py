@@ -48,6 +48,21 @@ def parse_vid_from_title(name: str | None) -> str | None:
     return match.group(1) if match else None
 
 
+STAGE_RANK = {"Verified": 5, "Rejected": 5, "Code Sent": 4, "Approved": 3, "In Review": 2, "Uploaded": 1}
+TERMINAL_STAGE_LABELS = {"Verified", "Rejected"}
+
+
+def stage_rank(title: str | None) -> int:
+    for label, rank in STAGE_RANK.items():
+        if title and label in title:
+            return rank
+    return 0
+
+
+def is_terminal_stage_title(title: str | None) -> bool:
+    return any(label in (title or "") for label in TERMINAL_STAGE_LABELS)
+
+
 def post_deletion_reason(
     *,
     state: str | None,
@@ -56,9 +71,21 @@ def post_deletion_reason(
     age_days: int,
     retention_days: int,
     retention_due: bool,
+    preferred: bool = True,
+    sibling_terminal: bool = False,
 ) -> str | None:
-    """Pure decision: why (if at all) a forum post should be auto-deleted."""
+    """Pure decision: why (if at all) a forum post should be auto-deleted.
+
+    ``preferred`` is the one post kept per verification id (the DB-canonical
+    thread, else the most-advanced/newest title among duplicates).
+    ``sibling_terminal`` means that preferred sibling already shows a
+    terminal stage (Verified/Rejected) in its title.
+    """
     if retention_days <= 0:
+        return None
+    if not preferred:
+        if sibling_terminal or state in st.TERMINAL or age_days >= retention_days:
+            return "duplicate"
         return None
     if not has_record:
         return "orphan" if age_days >= retention_days else None
@@ -243,11 +270,34 @@ class Cleanup(commands.Cog):
         log.info("forum sweep: scanning %d post(s)", len(threads))
 
         now = datetime.now(timezone.utc)
+        # Group posts by verification id: exactly one is preferred (kept) —
+        # the DB-canonical thread if known, else the most-advanced stage
+        # title (newest on ties). Lower duplicates are deleted once the
+        # preferred sibling is terminal (or past retention).
+        by_vid: dict[str, list[discord.Thread]] = {}
+        for thread in threads.values():
+            vid = parse_vid_from_title(thread.name)
+            if vid:
+                by_vid.setdefault(vid, []).append(thread)
+        records = {vid: await bot.repo.get_verification(vid) for vid in by_vid}
+        preferred_ids: set[int] = set()
+        sibling_terminal: dict[str, bool] = {}
+        epoch = datetime.min.replace(tzinfo=timezone.utc)
+        for vid, group in by_vid.items():
+            record = records[vid]
+            group_ids = {t.id for t in group}
+            if record is not None and record.forum_thread_id in group_ids:
+                chosen = next(t for t in group if t.id == record.forum_thread_id)
+            else:
+                chosen = max(group, key=lambda t: (stage_rank(t.name), t.created_at or epoch))
+            preferred_ids.add(chosen.id)
+            sibling_terminal[vid] = is_terminal_stage_title(chosen.name)
+
         for thread in threads.values():
             vid = parse_vid_from_title(thread.name)
             if not vid:
                 continue
-            record = await bot.repo.get_verification(vid)
+            record = records.get(vid)
             canonical = bool(record and record.forum_thread_id == thread.id)
             created = thread.created_at
             age_days = (now - created).days if created is not None else 0
@@ -262,6 +312,8 @@ class Cleanup(commands.Cog):
                 age_days=age_days,
                 retention_days=retention_days,
                 retention_due=retention_due,
+                preferred=thread.id in preferred_ids,
+                sibling_terminal=sibling_terminal.get(vid, False),
             )
             if reason is None:
                 continue

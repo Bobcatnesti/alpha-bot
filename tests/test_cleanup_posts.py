@@ -1,4 +1,9 @@
-from alpha_bot.cogs.cleanup import parse_vid_from_title, post_deletion_reason
+from alpha_bot.cogs.cleanup import (
+    is_terminal_stage_title,
+    parse_vid_from_title,
+    post_deletion_reason,
+    stage_rank,
+)
 from alpha_bot.providers.base import CodeTaskPayload, build_message
 
 
@@ -77,3 +82,26 @@ def test_post_deletion_duplicate_and_orphan():
     )
     assert post_deletion_reason(**orphan) is None
     assert post_deletion_reason(**{**orphan, "age_days": 30}) == "orphan"
+
+
+def test_stage_helpers():
+    assert stage_rank("🎉 Verified — VFY-X @u") == 5
+    assert stage_rank("🔍 In Review — VFY-X @u") == 2
+    assert stage_rank("random post") == 0
+    assert is_terminal_stage_title("🎉 Verified — VFY-X @u")
+    assert not is_terminal_stage_title("🔍 In Review — VFY-X @u")
+
+
+def test_post_deletion_lower_duplicate_with_terminal_sibling():
+    # Record already deleted (test resets): young In-Review duplicate whose
+    # sibling post shows Verified is no longer needed -> delete now.
+    dup = dict(
+        state=None, has_record=False, canonical=False,
+        age_days=0, retention_days=30, retention_due=False,
+        preferred=False, sibling_terminal=True,
+    )
+    assert post_deletion_reason(**dup) == "duplicate"
+    # Same duplicate while the sibling is still live -> grace, keep for now.
+    assert post_deletion_reason(**{**dup, "sibling_terminal": False}) is None
+    # The preferred Verified sibling itself: young orphan -> kept.
+    assert post_deletion_reason(**{**dup, "preferred": True}) is None
