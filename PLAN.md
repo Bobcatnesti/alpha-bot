@@ -426,6 +426,10 @@ Auto-bounced (§8 🔴) images: deleted immediately, audit metadata only.
   on 19/20 cases and ran ~3.6× faster (410s vs 1,460s), but exact field recovery
   was roughly half (35/102 vs 62/102 field hits; union adds only 1 field). Verdict:
   keep RapidOCR/Tesseract for production; ocrs stays experimental (`OCR_ENGINE=ocrs`).
+  **PaddleOCR benchmark (same 20-case subset):** routes agreed with RapidOCR on
+  18/20 (receipt-unflipped and cropped-top wrongly assisted), field recovery
+  52/102 hits, and slowest overall (2,036s vs 1,460s RapidOCR, 410s ocrs) with a
+  systematic branch miss. Verdict: not adopted; stays opt-in (`OCR_ENGINE=paddle`).
 - **Manual QA matrix:** DM-open and DM-closed students; stapled-receipt photo;
   reject→re-upload loop; wrong/expired code; reissue; extension fill + auto-Mark-Sent
   on Teams; extension absent (manual path); scrape with expired session (fallback
