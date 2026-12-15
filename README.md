@@ -12,6 +12,11 @@ Full design: **[PLAN.md](PLAN.md)**. Step-by-step setup: **[docs/SETUP.md](docs/
 > Outlook is **not** used anywhere in this project. Teams is the only
 > school-account channel.
 
+> **Clean rebuild in progress:** this v1 implementation is being rebuilt
+> human-led (human drives, AI coaches) at
+> **[Bobcatnesti/alpha-bot-rebuild](https://github.com/Bobcatnesti/alpha-bot-rebuild)**.
+> This repo stays as the working reference implementation.
+
 ## Quickstart (new machine)
 
 Prerequisites:
