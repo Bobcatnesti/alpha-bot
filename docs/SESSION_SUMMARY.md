@@ -87,7 +87,7 @@ extension/           MV3 extension: api.js (chrome/browser wrapper), background.
                      manifest.firefox.json (Firefox event-page background)
 scripts/             setup_server.py (provisioning), generate_synthetic_sai.py,
                      run_synthetic_eval.py, watchdog ps1/systemd samples
-tests/               51 unit tests (repo, OCR extraction/quality, forum, local API, cleanup posts…)
+tests/               53 unit tests (repo, OCR extraction/quality, forum, local API, cleanup posts…)
 docs/SETUP.md        Full setup/ops guide · PLAN.md = design · this file = session state
 test-data/           Generated synthetic datasets (git-ignored, regenerable)
 .env                   Local secrets/config (git-ignored): token present, guild/role/channel IDs set
@@ -198,7 +198,7 @@ a school-ID wrong-doc, so never standalone).
 
 ## 9. Deep-link migration + auto-delete posts (completed after compaction)
 
-Done and unit-tested (51 tests pass; `node --check` clean; Ruff clean):
+Done and unit-tested (53 tests pass; `node --check` clean; Ruff clean):
 
 1. `extension/content/teams.js`: deep-link parsing from `location.search` and
    the SPA hash (`/v2/#/l/chat/0/0?users=…&message=…`); `adoptPrefilled()`
@@ -213,18 +213,26 @@ Done and unit-tested (51 tests pass; `node --check` clean; Ruff clean):
 4. **Auto-delete posts** (`POST_RETENTION_DAYS`, default 30, `0` = keep):
    retention now deletes review + code-task messages in text channels *and*
    threads; terminal verifications' whole forum post is deleted
-   (`forum_thread_id` cleared). Daily sweep deletes orphan/duplicate forum
-   posts (non-canonical thread for a terminal record, or no DB record past
-   retention). Pure decision logic: `post_deletion_reason()` in cleanup.py.
+   (`forum_thread_id` cleared). Daily/startup sweep enumerates active +
+   archived forum posts (`ForumChannel.archived_threads()` — note it is a
+   method/async-iterator, not a property) and deletes orphan/duplicate
+   posts: non-canonical thread for a terminal record, no DB record past
+   retention, or a lower-stage duplicate when the preferred sibling post
+   (DB-canonical, else most-advanced title) is already Verified/Rejected.
+   **Live-proven:** on restart the sweep deleted the orphan
+   `🔍 In Review — VFY-M6K96J` duplicate (`auto-deleted forum post …
+   (duplicate)` in bot log; gone from the forum UI). Note test resets delete
+   DB rows, so cycle 1/2 posts are record-less orphans kept until 30d by
+   design. Pure decision logic: `post_deletion_reason()` in cleanup.py.
 
 **Still pending — auto-send live proof (cycle 4):** user reloads extension +
 ticks Auto-send in dashboard → reset cycle (§11) → upload → Edit email →
 Approve → poller (≤30s) opens Teams deep link to self-notes, extension
 auto-Sends → title `📩 Code Sent` with no human press → code reply →
 `🎉 Verified`. Until then auto-send is implemented-but-unproven live;
-deep-link prefill + human Send is proven (cycle 3). On bot restart the
-cleanup sweep runs at startup, so the orphan `🔍 In Review — VFY-M6K96J`
-duplicate should be auto-deleted on the next daily pass.
+deep-link prefill + human Send is proven (cycle 3). The orphan
+`🔍 In Review — VFY-M6K96J` duplicate was auto-deleted by the startup
+sweep (see item 4 above).
 
 **Known limitations:** scrape executor (Playwright) implemented but not live-tested
 against a real tenant; extension live fill/auto-mark unproven (selectors + storage
