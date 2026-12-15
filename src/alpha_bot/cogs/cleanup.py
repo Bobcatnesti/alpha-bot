@@ -188,6 +188,52 @@ class Cleanup(commands.Cog):
         # 3) Sweep the forum for orphan/duplicate posts no longer needed.
         await self._sweep_forum_posts()
 
+    async def _forum_thread_stubs(self, forum: discord.ForumChannel) -> dict[int, dict]:
+        """Raw thread stubs (active + archived) for this forum, best-effort.
+
+        discord.py 2.7 exposes no high-level archived-forum-threads fetch, and
+        cached lists miss threads archived while the bot was offline — exactly
+        the stale posts this sweep exists to remove. Fall back gracefully.
+        """
+        bot = self.bot
+        stubs: dict[int, dict] = {}
+
+        def absorb(payload: dict | None, *, require_parent: bool) -> list[dict]:
+            items = list((payload or {}).get("threads") or [])
+            for item in items:
+                if require_parent and str(item.get("parent_id") or "") != str(forum.id):
+                    continue
+                try:
+                    stubs[int(item["id"])] = item
+                except (KeyError, TypeError, ValueError):
+                    continue
+            return items
+
+        # Active threads across the guild, filtered to this forum.
+        try:
+            absorb(await bot.http.get_active_threads(forum.guild.id), require_parent=True)
+        except Exception as exc:
+            log.debug("active-thread enumeration skipped: %s", exc)
+
+        # Archived threads under this forum (private-joined + public).
+        for fetch in (
+            bot.http.get_joined_private_archived_threads,
+            bot.http.get_public_archived_threads,
+        ):
+            before: str | int | None = None
+            for _page in range(5):
+                try:
+                    payload = await fetch(forum.id, before=before, limit=100)
+                except Exception as exc:
+                    log.debug("archived-thread enumeration skipped: %s", exc)
+                    break
+                items = absorb(payload, require_parent=False)
+                if not items or not (payload or {}).get("has_more"):
+                    break
+                last = items[-1]
+                before = (last.get("thread_metadata") or {}).get("archive_timestamp") or last.get("id")
+        return stubs
+
     async def _sweep_forum_posts(self) -> None:
         bot = self.bot
         retention_days = bot.config.post_retention_days
@@ -196,14 +242,16 @@ class Cleanup(commands.Cog):
         forum = forum_channel(bot)
         if forum is None:
             return
-        threads: dict[int, discord.Thread] = {t.id: t for t in forum.threads}
-        try:
-            fetched = await forum.fetch_active_threads()
-        except Exception as exc:  # best-effort: cached threads still usable
-            log.debug("forum active-thread fetch skipped: %s", exc)
-            fetched = []
-        for thread in fetched or []:
+        threads: dict[int, discord.Thread] = {}
+        for thread in [*forum.threads, *forum.archived_threads]:
             threads[thread.id] = thread
+        for stub_id in (await self._forum_thread_stubs(forum)).keys():
+            if stub_id in threads:
+                continue
+            resolved = await self._resolve_channel(stub_id)
+            if isinstance(resolved, discord.Thread) and resolved.parent_id == forum.id:
+                threads[stub_id] = resolved
+        log.info("forum sweep: scanning %d post(s)", len(threads))
 
         now = datetime.now(timezone.utc)
         for thread in threads.values():
