@@ -20,6 +20,7 @@ explicit admin allow; there is deliberately no Admin role.
 from __future__ import annotations
 
 import asyncio
+import logging
 import sys
 from pathlib import Path
 
@@ -51,6 +52,7 @@ def write_env_ids(updates: dict[str, str]) -> None:
 
 
 async def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     cfg = load_config()
     if not cfg.token:
         print("DISCORD_TOKEN is empty — fill .env first (see README).", file=sys.stderr)
@@ -65,7 +67,7 @@ async def main() -> int:
     async def on_ready() -> None:
         try:
             guild = client.get_guild(cfg.guild_id) or await client.fetch_guild(cfg.guild_id)
-            me = guild.me
+            me = guild.me or await guild.fetch_member(client.user.id)  # type: ignore[union-attr]
             assert me is not None
             everyone = guild.default_role
 
@@ -73,7 +75,7 @@ async def main() -> int:
                 return next((r for r in guild.roles if r.name == name), None)
 
             unverified = find_role("Unverified") or await guild.create_role(
-                "Unverified", permissions=discord.Permissions.none(),
+                name="Unverified", permissions=discord.Permissions.none(),
                 colour=discord.Color.dark_grey(), reason="Alpha Bot setup",
             )
             verified_perms = discord.Permissions(
@@ -81,7 +83,7 @@ async def main() -> int:
                 connect=True, add_reactions=True, embed_links=True,
             )
             verified = find_role("Verified") or await guild.create_role(
-                "Verified", permissions=verified_perms,
+                name="Verified", permissions=verified_perms,
                 colour=discord.Color.green(), reason="Alpha Bot setup",
             )
             print(f"roles: Unverified={unverified.id} Verified={verified.id}")
@@ -113,16 +115,71 @@ async def main() -> int:
                  verified: verified_allow, me: bot_allow},
                 topic="Alpha Bot verification start",
             )
-            review_ch = await ensure_channel(
-                "admin-reviews",
-                {everyone: deny_all, verified: deny_all, me: bot_allow},
-                topic="Alpha Bot SAI reviews (admins only)",
-            )
-            task_ch = await ensure_channel(
-                "admin-code-tasks",
-                {everyone: deny_all, verified: deny_all, me: bot_allow},
-                topic="Alpha Bot Teams code tasks (admins only)",
-            )
+            # Primary admin surface: a private forum with one post per student
+            # (review + code task in the same thread, stage in the title).
+            # The bot needs thread permissions to post/retitle there; try to
+            # grant them to its own role, else warn (edit manually in UI).
+            bot_role = me.top_role
+            try:
+                thread_perms = discord.Permissions(
+                    create_public_threads=True, create_private_threads=True,
+                    send_messages_in_threads=True, manage_threads=True,
+                )
+                await bot_role.edit(
+                    permissions=bot_role.permissions | thread_perms,
+                    reason="Alpha Bot forum permissions",
+                )
+                print("bot role: thread permissions granted")
+            except Exception as exc:
+                print(f"warning: could not grant bot thread permissions ({exc}); "
+                      "edit the Alpha Bot role in Server Settings > Roles and enable "
+                      "Create Public Threads, Manage Threads, Send Messages in Threads.",
+                      file=sys.stderr)
+            bot_forum_allow = discord.PermissionOverwrite(
+                view_channel=True, send_messages=True, read_message_history=True,
+                embed_links=True, manage_messages=True, create_public_threads=True,
+                manage_threads=True, send_messages_in_threads=True)
+            forum_ch = next((c for c in guild.forums if c.name == "verification-status"), None)
+            if forum_ch is None:
+                # Discord caps available forum tags at 5 per channel.
+                tag_defs = [
+                    discord.ForumTag(name="📥 Uploaded"),
+                    discord.ForumTag(name="🔍 In Review"),
+                    discord.ForumTag(name="✅ Approved"),
+                    discord.ForumTag(name="📩 Code Sent"),
+                    discord.ForumTag(name="🎉 Verified"),
+                ]
+                forum_overwrite_sets = [
+                    {everyone: deny_all, unverified: deny_all, verified: deny_all, me: bot_forum_allow},
+                    {everyone: deny_all, unverified: deny_all, verified: deny_all, me: bot_allow},
+                ]
+                for ow_set in forum_overwrite_sets:
+                    try:
+                        forum_ch = await guild.create_forum(
+                            name="verification-status",
+                            topic="Alpha Bot verification stages (admins only)",
+                            overwrites=ow_set,
+                            available_tags=tag_defs,
+                            reason="Alpha Bot setup",
+                        )
+                        print(f"created forum #verification-status ({forum_ch.id})")
+                        break
+                    except discord.HTTPException as exc:
+                        print(f"warning: forum creation attempt failed ({exc})", file=sys.stderr)
+                if forum_ch is None:
+                    print("warning: forum creation failed; falling back to text channels", file=sys.stderr)
+            review_ch = task_ch = None
+            if forum_ch is None:
+                review_ch = await ensure_channel(
+                    "admin-reviews",
+                    {everyone: deny_all, verified: deny_all, me: bot_allow},
+                    topic="Alpha Bot SAI reviews (admins only)",
+                )
+                task_ch = await ensure_channel(
+                    "admin-code-tasks",
+                    {everyone: deny_all, verified: deny_all, me: bot_allow},
+                    topic="Alpha Bot Teams code tasks (admins only)",
+                )
             audit_ch = await ensure_channel(
                 "audit-log",
                 {everyone: deny_all, verified: deny_all, me: bot_allow},
@@ -130,7 +187,13 @@ async def main() -> int:
             )
 
             # Lockout on every other channel (idempotent overwrites).
-            managed_ids = {verify_ch.id, review_ch.id, task_ch.id, audit_ch.id}
+            managed_ids = {verify_ch.id, audit_ch.id}
+            if forum_ch is not None:
+                managed_ids.add(forum_ch.id)
+            if review_ch is not None:
+                managed_ids.add(review_ch.id)
+            if task_ch is not None:
+                managed_ids.add(task_ch.id)
             applied = 0
             for channel in guild.channels:
                 if channel.id in managed_ids or not isinstance(
@@ -145,15 +208,23 @@ async def main() -> int:
                     print(f"warning: lockout failed for #{channel.name}: {exc}", file=sys.stderr)
             print(f"lockout overwrites applied to {applied} other channel(s)")
 
-            write_env_ids({
+            env_updates = {
                 "GUILD_ID": str(guild.id),
                 "UNVERIFIED_ROLE_ID": str(unverified.id),
                 "VERIFIED_ROLE_ID": str(verified.id),
                 "VERIFY_CHANNEL_ID": str(verify_ch.id),
-                "REVIEW_CHANNEL_ID": str(review_ch.id),
-                "TASK_CHANNEL_ID": str(task_ch.id),
                 "AUDIT_CHANNEL_ID": str(audit_ch.id),
-            })
+            }
+            if forum_ch is not None:
+                env_updates["FORUM_CHANNEL_ID"] = str(forum_ch.id)
+                env_updates["REVIEW_CHANNEL_ID"] = ""
+                env_updates["TASK_CHANNEL_ID"] = ""
+            else:
+                assert review_ch is not None and task_ch is not None
+                env_updates["REVIEW_CHANNEL_ID"] = str(review_ch.id)
+                env_updates["TASK_CHANNEL_ID"] = str(task_ch.id)
+                env_updates["FORUM_CHANNEL_ID"] = ""
+            write_env_ids(env_updates)
             print(".env updated with guild/role/channel IDs (token preserved).")
         finally:
             await client.close()

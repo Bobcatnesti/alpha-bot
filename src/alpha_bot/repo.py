@@ -73,6 +73,7 @@ class Verification:
     code_target: str = "teams"
     code_task_channel_id: int = 0
     code_task_message_id: int = 0
+    forum_thread_id: int = 0
     code_sent_at: str = ""
     verified_at: str = ""
     created_at: str = ""
@@ -100,7 +101,7 @@ UPDATABLE = {
     "edited_by_admin", "upload_attempts", "retake_attempts", "code_attempts",
     "code_hash", "code_plaintext", "code_created_at", "code_expires_at",
     "code_executor", "code_target", "code_task_channel_id", "code_task_message_id",
-    "code_sent_at", "verified_at",
+    "forum_thread_id", "code_sent_at", "verified_at",
 }
 
 

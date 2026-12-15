@@ -11,7 +11,7 @@ import discord
 from .. import state as st
 from ..ocr.validate import is_email_valid, normalize_email, normalize_student_number
 from ..repo import Verification, now_iso
-from . import common
+from . import common, forum
 
 if TYPE_CHECKING:
     from ..main import AlphaBot
@@ -86,14 +86,9 @@ def build_review_embed(verification: Verification, duplicates: list[Verification
     return embed
 
 
-async def create_review_post(bot: AlphaBot, vid: str, image_path: Path) -> discord.Message | None:
+async def create_review_post(bot: AlphaBot, vid: str, image_path: Path) -> discord.Message | discord.Thread | None:
     verification = await bot.repo.get_verification(vid)
     if verification is None:
-        return None
-    channel_id = bot.config.review_channel_id or bot.config.audit_channel_id
-    channel = bot.get_channel(channel_id) if channel_id else None
-    if not isinstance(channel, discord.TextChannel):
-        log.error("review channel not configured/found (id=%s) for %s", channel_id, vid)
         return None
     duplicates = await bot.repo.find_duplicates(
         vid, verification.student_number, verification.school_email
@@ -101,6 +96,26 @@ async def create_review_post(bot: AlphaBot, vid: str, image_path: Path) -> disco
     embed = build_review_embed(verification, duplicates)
     member_ref = f"<@{verification.discord_user_id}>"
     view = ReviewView(bot, vid)
+    # Primary surface: admin forum post (review + later code task in one thread).
+    if bot.config.forum_channel_id and not verification.forum_thread_id:
+        embed.set_image(url="attachment://sai.jpg")
+        thread = await forum.create_forum_review_post(
+            bot, verification, embed,
+            discord.File(str(image_path), filename="sai.jpg"), view,
+        )
+        if thread is not None:
+            await bot.repo.update(vid, review_channel_id=thread.id, review_message_id=thread.id)
+            return thread
+    channel_id = bot.config.review_channel_id or bot.config.audit_channel_id
+    channel = bot.get_channel(channel_id) if channel_id else None
+    if channel is None and channel_id:
+        try:
+            channel = await bot.fetch_channel(channel_id)
+        except discord.HTTPException:
+            channel = None
+    if not isinstance(channel, discord.TextChannel):
+        log.error("review channel not configured/found (id=%s) for %s", channel_id, vid)
+        return None
     file = discord.File(str(image_path), filename="sai.jpg")
     try:
         message = await channel.send(content=f"Review requested for {member_ref}", embed=embed, file=file, view=view)
@@ -120,7 +135,7 @@ async def _stamp_review(bot: AlphaBot, verification: Verification, text: str) ->
     if not verification.review_message_id:
         return
     channel = bot.get_channel(verification.review_channel_id or bot.config.review_channel_id)
-    if isinstance(channel, discord.TextChannel):
+    if isinstance(channel, (discord.TextChannel, discord.Thread)):
         try:
             message = await channel.fetch_message(verification.review_message_id)
             embed = build_review_embed(verification, decided=text)
@@ -152,6 +167,7 @@ class ReviewEditModal(discord.ui.Modal, title="Edit extracted fields"):
         if not common.is_admin(interaction.user, self.bot):
             await interaction.response.send_message("Admins only.", ephemeral=True)
             return
+        await interaction.response.defer(ephemeral=True)
         await self.bot.repo.update(
             self.vid,
             student_name=self.student_name.value.strip(),
@@ -175,7 +191,7 @@ class ReviewEditModal(discord.ui.Modal, title="Edit extracted fields"):
                     await message.edit(embed=build_review_embed(verification, dupes), view=ReviewView(self.bot, self.vid))
                 except discord.HTTPException:
                     pass
-        await interaction.response.send_message("Fields updated. Use **Approve** when ready.", ephemeral=True)
+        await interaction.followup.send("Fields updated. Use **Approve** when ready.", ephemeral=True)
 
 
 class RejectModal(discord.ui.Modal, title="Reject — reason sent to the student"):
@@ -195,6 +211,7 @@ class RejectModal(discord.ui.Modal, title="Reject — reason sent to the student
         if not common.is_admin(interaction.user, self.bot):
             await interaction.response.send_message("Admins only.", ephemeral=True)
             return
+        await interaction.response.defer(ephemeral=True)
         raw = self.reason.value.strip()
         code = raw.split()[0].strip(":").upper() if raw.split() else ""
         friendly = REJECT_PRESETS.get(code, raw)
@@ -203,7 +220,7 @@ class RejectModal(discord.ui.Modal, title="Reject — reason sent to the student
             rejection_reason=friendly, reviewed_by=interaction.user.id, reviewed_at=now_iso(),
         )
         if not moved:
-            await interaction.response.send_message("This review is no longer pending.", ephemeral=True)
+            await interaction.followup.send("This review is no longer pending.", ephemeral=True)
             return
         await common.audit(self.bot, self.vid, "admin", "rejected", {"reason": friendly})
         verification = await self.bot.repo.get_verification(self.vid)
@@ -217,7 +234,8 @@ class RejectModal(discord.ui.Modal, title="Reject — reason sent to the student
                     color=discord.Color.orange(),
                 ),
             )
-        await interaction.response.send_message("Rejected — the student has been notified.", ephemeral=True)
+        await forum.set_forum_stage(self.bot, verification, "rejected")
+        await interaction.followup.send("Rejected — the student has been notified.", ephemeral=True)
 
 
 class ReviewView(discord.ui.View):
@@ -239,19 +257,20 @@ class ReviewView(discord.ui.View):
     async def approve(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if not await self._guard(interaction):
             return
+        await interaction.response.defer(ephemeral=True)
         verification = await self.bot.repo.get_verification(self.vid)
         if verification is None or verification.state != st.AWAITING_REVIEW:
-            await interaction.response.send_message("This review is no longer pending.", ephemeral=True)
+            await interaction.followup.send("This review is no longer pending.", ephemeral=True)
             return
         missing = [k for k in ("student_name", "student_number", "school_email")
                    if not getattr(verification, k)]
         if missing:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 f"Missing required fields: {', '.join(missing)}. Use **Edit** first.", ephemeral=True
             )
             return
         if not is_email_valid(verification.school_email, self.bot.config.domain_whitelist):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "School email isn't on the allowed domains. Fix it with **Edit**, or Reject.", ephemeral=True
             )
             return
@@ -260,13 +279,14 @@ class ReviewView(discord.ui.View):
             reviewed_by=interaction.user.id, reviewed_at=now_iso(),
         )
         if not moved:
-            await interaction.response.send_message("This review is no longer pending.", ephemeral=True)
+            await interaction.followup.send("This review is no longer pending.", ephemeral=True)
             return
         await common.audit(self.bot, self.vid, "admin", "approved", {"by": interaction.user.id})
         await _stamp_review(self.bot, verification, f"Approved by {interaction.user}")
-        await interaction.response.send_message("Approved! Code task created.", ephemeral=True)
+        await forum.set_forum_stage(self.bot, verification, "approved")
         from .code_tasks import create_code_task
         await create_code_task(self.bot, self.vid, actor="admin")
+        await interaction.followup.send("Approved! Code task created.", ephemeral=True)
 
     @discord.ui.button(label="Edit fields", style=discord.ButtonStyle.secondary, emoji="✏️")
     async def edit(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:

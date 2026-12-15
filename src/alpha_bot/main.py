@@ -11,6 +11,7 @@ import asyncio
 import logging
 import os
 import sys
+from pathlib import Path
 
 import discord
 from discord.ext import commands
@@ -27,7 +28,7 @@ log = logging.getLogger(__name__)
 
 COGS = [
     "alpha_bot.cogs.onboarding",
-    "alpha_bot.cogs.review",
+    # review.py is views/functions only (instantiated dynamically) — no cog/setup.
     "alpha_bot.cogs.code_tasks",
     "alpha_bot.cogs.cleanup",
 ]
@@ -55,19 +56,28 @@ class AlphaBot(commands.Bot):
         self.add_view(StartView())  # persistent alpha:start button
         DISCORD_LOG_HANDLER.set_loop(asyncio.get_running_loop())
         self._flush_task = asyncio.create_task(flush_loop(DISCORD_LOG_HANDLER))
-        await self._recover_views()
+        # NOTE: _recover_views runs on first on_ready (needs populated cache).
         if self.config.node_mode == "auto":
             self._start_lease_guard()
 
     async def _recover_views(self) -> None:
-        """Re-attach buttons to review/task messages after a restart."""
-        from .cogs.code_tasks import CodeTaskView
-        from .cogs.review import ReviewView
+        """Re-attach buttons to review/task messages after a restart; create
+        any missing code task / forum post for records orphaned by a crash."""
+        from .cogs.code_tasks import CodeTaskView, create_code_task
+        from .cogs.review import ReviewView, create_review_post
 
         for verification in await self.repo.list_by_states((st.AWAITING_REVIEW,)):
+            if (
+                self.config.forum_channel_id
+                and not verification.forum_thread_id
+                and verification.image_path
+                and Path(verification.image_path).exists()
+            ):
+                await create_review_post(self, verification.id, Path(verification.image_path))
+                continue
             if verification.review_message_id and verification.review_channel_id:
                 channel = self.get_channel(verification.review_channel_id)
-                if isinstance(channel, discord.TextChannel):
+                if isinstance(channel, (discord.TextChannel, discord.Thread)):
                     try:
                         message = await channel.fetch_message(verification.review_message_id)
                         await message.edit(view=ReviewView(self, verification.id))
@@ -76,9 +86,24 @@ class AlphaBot(commands.Bot):
         for verification in await self.repo.list_by_states(
             (st.APPROVED_AWAITING_CODE_TASK, st.AWAITING_CODE_REPLY)
         ):
+            if not verification.code_task_message_id:
+                if (
+                    self.config.forum_channel_id
+                    and not verification.forum_thread_id
+                    and verification.image_path
+                    and Path(verification.image_path).exists()
+                ):
+                    await create_review_post(self, verification.id, Path(verification.image_path))
+                await create_code_task(self, verification.id, actor="recovery")
+                if verification.forum_thread_id or self.config.forum_channel_id:
+                    from .cogs import forum as forum_mod
+                    refreshed = await self.repo.get_verification(verification.id)
+                    if refreshed is not None:
+                        await forum_mod.set_forum_stage(self, refreshed, "approved")
+                continue
             if verification.code_task_message_id and verification.code_task_channel_id:
                 channel = self.get_channel(verification.code_task_channel_id)
-                if isinstance(channel, discord.TextChannel):
+                if isinstance(channel, (discord.TextChannel, discord.Thread)):
                     payload = CodeTaskPayload(
                         executor=verification.code_executor or "manual",
                         task_id=verification.id,
@@ -137,6 +162,16 @@ class AlphaBot(commands.Bot):
                     log.info("hidden Discord log channel ready: #%s", self.log_channel.name)
                 else:
                     log.warning("hidden Discord log channel unavailable — logging to console only")
+                cog = self.get_cog("Onboarding")
+                if cog is not None:
+                    try:
+                        await cog.auto_setup(guild)  # type: ignore[attr-defined]
+                    except Exception:
+                        log.exception("auto-setup failed (manual alpha!setup still available)")
+                try:
+                    await self._recover_views()
+                except Exception:
+                    log.exception("startup recovery failed")
             else:
                 log.warning("GUILD_ID unset/unknown — skipping hidden log channel auto-create")
         missing = []

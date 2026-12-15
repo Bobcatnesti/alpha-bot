@@ -43,6 +43,7 @@ class Config:
     task_channel_id: int = 0
     audit_channel_id: int = 0
     log_channel_id: int = 0
+    forum_channel_id: int = 0
     discord_log_level: str = "WARNING"
     domain_whitelist: list[str] = field(default_factory=lambda: ["sti.edu.ph"])
     allowed_branches: list[str] = field(default_factory=list)
@@ -104,6 +105,7 @@ def load_config() -> Config:
         task_channel_id=_int("TASK_CHANNEL_ID"),
         audit_channel_id=_int("AUDIT_CHANNEL_ID"),
         log_channel_id=_int("LOG_CHANNEL_ID"),
+        forum_channel_id=_int("FORUM_CHANNEL_ID"),
         discord_log_level=os.getenv("DISCORD_LOG_LEVEL", "WARNING").upper(),
         domain_whitelist=_list("DOMAIN_WHITELIST") or ["sti.edu.ph"],
         allowed_branches=_list("ALLOWED_BRANCHES"),

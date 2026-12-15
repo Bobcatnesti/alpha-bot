@@ -59,6 +59,7 @@ class TalkToAdminView(discord.ui.View):
         if interaction.user.id != self.user_id:
             await interaction.response.send_message("This button is for the student verifying.", ephemeral=True)
             return
+        await interaction.response.defer(ephemeral=True)
         channel_id = self.bot.config.review_channel_id or self.bot.config.audit_channel_id
         if channel_id:
             channel = self.bot.get_channel(channel_id)
@@ -69,7 +70,7 @@ class TalkToAdminView(discord.ui.View):
                 )
         await common.audit(self.bot, self.vid, "student", "admin_help_requested")
         button.disabled = True
-        await interaction.response.edit_message(view=self)
+        await interaction.edit_original_response(view=self)
         await interaction.followup.send("An admin has been notified and will help you here.", ephemeral=True)
 
 
@@ -97,6 +98,7 @@ class StartView(discord.ui.View):
                 ephemeral=True,
             )
             return
+        await interaction.response.defer(ephemeral=True)
         # Open a private thread in #verify-here and guide the student there.
         channel = None
         if bot.config.verify_channel_id:
@@ -119,14 +121,14 @@ class StartView(discord.ui.View):
                     embed=instructions_embed(),
                     view=TalkToAdminView(bot, verification.id, user_id),
                 )
-                await interaction.response.send_message(
+                await interaction.followup.send(
                     f"I opened your private verification thread: {thread.mention}", ephemeral=True
                 )
                 await common.audit(bot, verification.id, "student", "verification_started_thread")
                 return
             except discord.HTTPException as exc:
                 log.warning("could not create verify thread for %s: %s", user_id, exc)
-        await interaction.response.send_message(
+        await interaction.followup.send(
             "I sent you a DM — please upload your SAI photo there. "
             "(If DMs are closed, enable them for this server, then press this button again.)",
             ephemeral=True,
@@ -135,40 +137,59 @@ class StartView(discord.ui.View):
                              view=TalkToAdminView(bot, verification.id, user_id))
 
 
+def setup_embed() -> discord.Embed:
+    return discord.Embed(
+        title="New here? Verify to enter",
+        description=(
+            "Press **Start Verification** below. You'll upload a photo of your "
+            "Student Assessment Invoice (top section is enough), an admin will "
+            "review it, then you'll confirm a code sent to your school Teams "
+            "account. Takes a few minutes."
+        ),
+        color=discord.Color.blurple(),
+    )
+
+
 class Onboarding(commands.Cog):
     def __init__(self, bot: AlphaBot):
         self.bot = bot
+        self._auto_setup_done = False
 
     # -- setup ------------------------------------------------------------
-    async def _enforce_unverified_lockout(self, ctx: commands.Context) -> tuple[int, int]:
+    async def _enforce_unverified_lockout(
+        self, guild: discord.Guild, reply_channel: discord.TextChannel | None = None,
+        verify_channel_id: int = 0,
+    ) -> tuple[int, int]:
         """Unverified members: deny view/send/read everywhere except the
         verify channel, which they may view (button works) but not post in.
         Verified members are explicitly allowed in normal channels.
         Administrators bypass overwrites in Discord, so admins are unaffected.
         """
-        guild = ctx.guild
-        assert guild is not None
         cfg = self.bot.config
         unverified = guild.get_role(cfg.unverified_role_id) if cfg.unverified_role_id else None
         verified = guild.get_role(cfg.verified_role_id) if cfg.verified_role_id else None
         if unverified is None:
-            await ctx.reply("UNVERIFIED_ROLE_ID is not set/found — skipping lockout. Set the IDs in .env and re-run.")
+            if reply_channel is not None:
+                await reply_channel.send("UNVERIFIED_ROLE_ID is not set/found — skipping lockout. Set the IDs in .env and re-run.")
             return (0, 0)
-        verify_channel_id = cfg.verify_channel_id or ctx.channel.id
+        verify_channel_id = verify_channel_id or cfg.verify_channel_id or (reply_channel.id if reply_channel else 0)
         applied = 0
         failed = 0
         channels = [c for c in guild.channels if isinstance(c, (discord.TextChannel, discord.VoiceChannel))]
         for channel in channels:
             is_verify = channel.id == verify_channel_id
+            # NOTE: only set overwrite fields the bot itself was granted at
+            # invite time — including thread/TTS bits it lacks makes Discord
+            # reject the whole overwrite with 403 Missing Permissions.
             if is_verify:
                 overwrite = discord.PermissionOverwrite(
                     view_channel=True, send_messages=False, read_message_history=True,
-                    add_reactions=False, create_threads=False, send_tts_messages=False, connect=False,
+                    add_reactions=False, connect=False,
                 )
             else:
                 overwrite = discord.PermissionOverwrite(
                     view_channel=False, send_messages=False, read_message_history=False,
-                    add_reactions=False, create_threads=False, send_tts_messages=False, connect=False,
+                    add_reactions=False, connect=False,
                 )
             try:
                 await channel.set_permissions(unverified, overwrite=overwrite, reason="Alpha unverified lockout")
@@ -186,28 +207,70 @@ class Onboarding(commands.Cog):
                     log.warning("verified overwrite failed for #%s: %s", channel.name, exc)
         return (applied, failed)
 
+    async def auto_setup(self, guild: discord.Guild) -> None:
+        """Automatic startup setup (no admin command needed): apply the
+        Unverified lockout, post the Start Verification embed if it's missing
+        from #verify-here, and DM existing Unverified members who have no
+        active verification yet. Runs once per process."""
+        if self._auto_setup_done:
+            return
+        self._auto_setup_done = True
+        cfg = self.bot.config
+        channel = guild.get_channel(cfg.verify_channel_id) if cfg.verify_channel_id else None
+        if not isinstance(channel, discord.TextChannel):
+            channel = next((c for c in guild.text_channels if c.name == "verify-here"), None)
+        if channel is None:
+            log.warning("auto-setup: no #verify-here channel found in %s", guild.name)
+            return
+        applied, failed = await self._enforce_unverified_lockout(guild, channel, channel.id)
+        log.info("auto-setup lockout: applied=%s failed=%s guild=%s", applied, failed, guild.name)
+        # Post the setup embed only if no live Start button exists recently.
+        found = False
+        async for msg in channel.history(limit=50):
+            if msg.author.id != self.bot.user.id:  # type: ignore[union-attr]
+                continue
+            for row in msg.components:
+                for child in row.children:
+                    if getattr(child, "custom_id", None) == START_VIEW_ID:
+                        found = True
+            if any(e.title == "New here? Verify to enter" for e in msg.embeds):
+                found = True
+            if found:
+                break
+        if not found:
+            await channel.send(embed=setup_embed(), view=StartView())
+            log.info("auto-setup: posted Start Verification embed in #%s", channel.name)
+        # DM existing unverified members who have no active verification.
+        if cfg.unverified_role_id:
+            role = guild.get_role(cfg.unverified_role_id)
+            if role is not None:
+                for member in guild.members:
+                    if member.bot or role not in member.roles:
+                        continue
+                    try:
+                        if await self.bot.repo.get_active_by_user(member.id, guild.id):
+                            continue
+                        verification = await self.bot.repo.get_or_create_active(member.id, guild.id)
+                        sent = await common.send_dm(
+                            self.bot, member.id, embed=instructions_embed(),
+                            view=TalkToAdminView(self.bot, verification.id, member.id),
+                        )
+                        await common.audit(self.bot, verification.id, "bot", "auto_dm_on_startup", {"sent": sent})
+                    except Exception as exc:  # one bad member must not stop the rest
+                        log.warning("auto-setup DM failed for %s: %s", member.id, exc)
+
     @commands.command(name="setup")
     async def setup_cmd(self, ctx: commands.Context) -> None:
         if ctx.guild is None or not common.is_admin(ctx.author, self.bot):
             await ctx.reply("Admins only, in a server channel.")
             return
-        applied, failed = await self._enforce_unverified_lockout(ctx)
+        applied, failed = await self._enforce_unverified_lockout(ctx.guild, ctx.channel)
         if applied:
             await ctx.send(
                 f"🔒 Unverified lockout applied to {applied} channel(s)"
                 + (f" ({failed} failed — check bot Manage Channels permission)." if failed else ".")
             )
-        embed = discord.Embed(
-            title="New here? Verify to enter",
-            description=(
-                "Press **Start Verification** below. You'll upload a photo of your "
-                "Student Assessment Invoice (top section is enough), an admin will "
-                "review it, then you'll confirm a code sent to your school Teams "
-                "account. Takes a few minutes."
-            ),
-            color=discord.Color.blurple(),
-        )
-        await ctx.send(embed=embed, view=StartView())
+        await ctx.send(embed=setup_embed(), view=StartView())
 
     # -- join -------------------------------------------------------------
     @commands.Cog.listener()

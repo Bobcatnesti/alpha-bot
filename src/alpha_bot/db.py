@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS verifications (
     code_target TEXT NOT NULL DEFAULT 'teams',
     code_task_channel_id INTEGER NOT NULL DEFAULT 0,
     code_task_message_id INTEGER NOT NULL DEFAULT 0,
+    forum_thread_id INTEGER NOT NULL DEFAULT 0,
     code_sent_at TEXT NOT NULL DEFAULT '',
     verified_at TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
@@ -84,6 +85,10 @@ async def init_db(db_path: str) -> None:
         await db.execute("PRAGMA journal_mode=WAL")
         await db.execute("PRAGMA foreign_keys=ON")
         await db.executescript(SCHEMA)
+        # Migration for DBs created before forum tracking existed.
+        columns = [row[1] for row in await (await db.execute("PRAGMA table_info(verifications)")).fetchall()]
+        if "forum_thread_id" not in columns:
+            await db.execute("ALTER TABLE verifications ADD COLUMN forum_thread_id INTEGER NOT NULL DEFAULT 0")
         await db.execute(
             "INSERT INTO meta (key, value) VALUES ('schema_version', ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

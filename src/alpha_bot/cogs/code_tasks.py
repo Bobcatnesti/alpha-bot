@@ -18,7 +18,7 @@ from ..providers.base import CodeTaskPayload
 from ..providers.extension import extension_payload
 from ..providers.manual import manual_payload
 from ..repo import Verification, iso_after, now_iso, parse_iso
-from . import common
+from . import common, forum
 
 if TYPE_CHECKING:
     from ..main import AlphaBot
@@ -85,10 +85,24 @@ async def create_code_task(bot: AlphaBot, vid: str, actor: str = "bot") -> disco
     )
     verification = await bot.repo.get_verification(vid)
     assert verification is not None
-    channel_id = cfg.task_channel_id or cfg.review_channel_id or cfg.audit_channel_id
-    channel = bot.get_channel(channel_id) if channel_id else None
-    if not isinstance(channel, discord.TextChannel):
-        log.error("task channel not configured/found (id=%s) for %s", channel_id, vid)
+    # Primary surface: post the task into the student's admin forum thread.
+    channel: discord.TextChannel | discord.Thread | None = None
+    if verification.forum_thread_id:
+        fetched = bot.get_channel(verification.forum_thread_id)
+        if isinstance(fetched, discord.Thread):
+            channel = fetched
+    if channel is None:
+        channel_id = cfg.task_channel_id or cfg.review_channel_id or cfg.audit_channel_id
+        fetched = bot.get_channel(channel_id) if channel_id else None
+        if fetched is None and channel_id:
+            try:
+                fetched = await bot.fetch_channel(channel_id)
+            except discord.HTTPException:
+                fetched = None
+        if isinstance(fetched, (discord.TextChannel, discord.Thread)):
+            channel = fetched
+    if channel is None:
+        log.error("task channel not configured/found for %s", vid)
         return None
     view = CodeTaskView(bot, vid, payload=payload)
     message = await channel.send(
@@ -112,6 +126,7 @@ async def mark_code_sent(bot: AlphaBot, vid: str, actor: str) -> bool:
     if not moved:
         return False
     await common.audit(bot, vid, actor, "code_marked_sent")
+    await forum.set_forum_stage(bot, verification, "code_sent")
     payload = _payload_for(verification.code_executor or "manual", vid,
                            verification.school_email, verification.code_plaintext or "******")
     await _restamp_task(bot, vid, payload, "code sent — awaiting student's reply")
@@ -134,7 +149,7 @@ async def _restamp_task(bot: AlphaBot, vid: str, payload: CodeTaskPayload, statu
     if verification is None or not verification.code_task_message_id:
         return
     channel = bot.get_channel(verification.code_task_channel_id or bot.config.task_channel_id)
-    if not isinstance(channel, discord.TextChannel):
+    if not isinstance(channel, (discord.TextChannel, discord.Thread)):
         return
     try:
         message = await channel.fetch_message(verification.code_task_message_id)
@@ -177,24 +192,26 @@ class CodeTaskView(discord.ui.View):
     async def mark_sent(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if not await self._guard(interaction):
             return
+        await interaction.response.defer(ephemeral=True)
         if await mark_code_sent(self.bot, self.vid, actor="admin"):
-            await interaction.response.send_message("Marked sent — the student has been notified.", ephemeral=True)
+            await interaction.followup.send("Marked sent — the student has been notified.", ephemeral=True)
         else:
-            await interaction.response.send_message("This task is no longer awaiting sending.", ephemeral=True)
+            await interaction.followup.send("This task is no longer awaiting sending.", ephemeral=True)
 
     @discord.ui.button(label="Reissue code", style=discord.ButtonStyle.secondary, emoji="🔁")
     async def reissue(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if not await self._guard(interaction):
             return
+        await interaction.response.defer(ephemeral=True)
         verification = await self.bot.repo.get_verification(self.vid)
         if verification is None or verification.state not in (
             st.APPROVED_AWAITING_CODE_TASK, st.AWAITING_CODE_REPLY
         ):
-            await interaction.response.send_message("Cannot reissue for this record now.", ephemeral=True)
+            await interaction.followup.send("Cannot reissue for this record now.", ephemeral=True)
             return
         created = parse_iso(verification.code_created_at)
         if created and (datetime.now(timezone.utc) - created).total_seconds() < self.bot.config.code_resend_cooldown_seconds:
-            await interaction.response.send_message("Please wait a bit before reissuing (cooldown).", ephemeral=True)
+            await interaction.followup.send("Please wait a bit before reissuing (cooldown).", ephemeral=True)
             return
         executor = verification.code_executor or "manual"
         code = generate_code()
@@ -206,7 +223,7 @@ class CodeTaskView(discord.ui.View):
         payload = _payload_for(executor, self.vid, verification.school_email, code)
         await _restamp_task(self.bot, self.vid, payload, "pending send (reissued code)")
         await common.audit(self.bot, self.vid, "admin", "code_reissued", {"executor": executor})
-        await interaction.response.send_message("New code issued — please (re)send it via Teams, then Mark Sent.", ephemeral=True)
+        await interaction.followup.send("New code issued — please (re)send it via Teams, then Mark Sent.", ephemeral=True)
 
     @discord.ui.button(label="Auto-send (scrape)", style=discord.ButtonStyle.secondary, emoji="🤖")
     async def scrape(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -241,19 +258,20 @@ class CodeTaskView(discord.ui.View):
     async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if not await self._guard(interaction):
             return
+        await interaction.response.defer(ephemeral=True)
         moved = await self.bot.repo.transition(
             self.vid, (st.APPROVED_AWAITING_CODE_TASK, st.AWAITING_CODE_REPLY), st.CANCELLED,
             code_plaintext="", code_hash="",
         )
         if not moved:
-            await interaction.response.send_message("Cannot cancel this record now.", ephemeral=True)
+            await interaction.followup.send("Cannot cancel this record now.", ephemeral=True)
             return
         await common.audit(self.bot, self.vid, "admin", "verification_cancelled")
         verification = await self.bot.repo.get_verification(self.vid)
         if verification is not None:
             await common.send_dm(self.bot, verification.discord_user_id,
                                  "Your verification was cancelled by an admin. Contact staff if this is a mistake.")
-        await interaction.response.send_message("Cancelled.", ephemeral=True)
+        await interaction.followup.send("Cancelled.", ephemeral=True)
 
 
 class CodeTasks(commands.Cog):
@@ -303,6 +321,7 @@ class CodeTasks(commands.Cog):
                                    verification.school_email, "******")
             await _restamp_task(self.bot, vid, payload, "VERIFIED ✅")
             await common.audit(self.bot, vid, "student", "verified")
+            await forum.set_forum_stage(self.bot, verification, "verified")
             await message.channel.send("✅ You're verified! Welcome to Alpha — full access unlocked.")
             return
         attempts = verification.code_attempts + 1
