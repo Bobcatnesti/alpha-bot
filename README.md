@@ -7,7 +7,7 @@ Join → upload SAI (Student Assessment Invoice) → local OCR → admin review
 account (manually by an admin, via browser extension, or unattended scrape) →
 student copies the code back in Discord → Verified role.
 
-Full design: **[PLAN.md](PLAN.md)** — read that first.
+Full design: **[PLAN.md](PLAN.md)**. Step-by-step setup: **[docs/SETUP.md](docs/SETUP.md)**.
 
 > Outlook is **not** used anywhere in this project. Teams is the only
 > school-account channel.
@@ -59,13 +59,18 @@ uv sync --extra rapid
    `#admin-code-tasks`, `#audit-log` (last three: administrators + bot only).
 3. Invite the bot with: Manage Roles, Manage Channels, Send Messages, Embed Links,
    Read Message History, Manage Messages, View Channel.
-4. Fill `.env` (`.env.example` documents every key), restart the bot. On first
-   run the bot auto-creates a **hidden** `#alpha-logs` channel (private category;
-   hidden from `@everyone` — only the bot and Administrator-permission members
-   can access it) and mirrors its logs there — set
-   `LOG_CHANNEL_ID` to use your own channel instead.
-5. In `#verify-here`, an admin runs `alpha!setup` to post the Start Verification
-   button/embed.
+4. Fill `.env` (`.env.example` documents every key: at minimum `DISCORD_TOKEN`
+   and `GUILD_ID`), then provision the server in one command:
+   `uv run --extra rapid python scripts/setup_server.py` — creates the two
+   roles + four channels, applies the Unverified lockout, and writes all IDs
+   back into `.env`. On first bot run it also auto-creates a **hidden**
+   `#alpha-logs` channel (private category; only the bot and
+   Administrator-permission members can access it) — set `LOG_CHANNEL_ID` to
+   use your own channel instead.
+5. Start the bot (`uv run --extra rapid alpha-bot`), then in `#verify-here` an
+   admin runs `alpha!setup` to post the Start Verification button/embed.
+   Full walkthrough (app creation, invite permissions, engines, VLM, ops):
+   **[docs/SETUP.md](docs/SETUP.md)**.
 
 ## How admins use it
 
