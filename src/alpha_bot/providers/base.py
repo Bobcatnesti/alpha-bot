@@ -22,18 +22,20 @@ class CodeTaskPayload:
     target: str = "teams"
 
     def teams_url(self, teams_base: str) -> str:
-        """Discord link-button URL. Teams itself ignores the fragment params;
-        the browser extension captures them on click (discord.js) and fills
-        the chat. Without the extension this just opens Teams."""
-        fragment = (
-            f"alpha-task={quote(self.task_id)}"
-            f"&recipient={quote(self.recipient)}"
-            f"&code={quote(self.message)}"
-            f"&executor={quote(self.executor)}"
-        )
+        """Teams deep link: /l/chat/0/0?users=<recipient>&message=<text>.
+
+        Teams opens the 1:1 chat with that user and prefills the compose box
+        with the message — no extension needed for the fill. The extension
+        additionally captures the payload (for send detection / auto-send /
+        auto-Mark-Sent) via its Discord content script.
+        """
         base = teams_base.rstrip("/")
-        sep = "" if base.endswith("#") else "#"
-        return f"{base}{sep}{fragment}" if base else f"#{fragment}"
+        if base.endswith("/v2"):
+            base = base[: -len("/v2")].rstrip("/")
+        return (
+            f"{base}/l/chat/0/0?users={quote(self.recipient, safe='')}"
+            f"&message={quote(self.message, safe='')}"
+        )
 
 
 def build_message(code: str, task_id: str) -> str:

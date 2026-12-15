@@ -22,6 +22,17 @@ if (typeof importScripts === "function") {
 const DEFAULT_API_URL = "http://127.0.0.1:8765";
 const DEFAULT_TEAMS_URL = "https://teams.microsoft.com/";
 
+// Teams deep link: /l/chat/0/0?users=<recipient>&message=<text> — Teams opens
+// the 1:1 chat and prefills the compose box itself (no extension typing needed).
+function teamsDeepLink(base, recipient, message) {
+  let b = (base || DEFAULT_TEAMS_URL).replace(/\/+$/, "");
+  if (b.endsWith("/v2")) b = b.slice(0, -3).replace(/\/+$/, "");
+  const params = new URLSearchParams();
+  if (recipient) params.set("users", recipient);
+  if (message) params.set("message", message);
+  return `${b}/l/chat/0/0?${params.toString()}`;
+}
+
 async function getSettings() {
   const data = await AlphaExt.storageGet("settings");
   return data.settings || {};
@@ -54,20 +65,28 @@ async function pollTasks() {
     return; // bot API not running — try again next alarm
   }
   if (!tasks.length) return;
-  const data = await AlphaExt.storageGet("inProgress");
+  const data = await AlphaExt.storageGet(["inProgress", "pendingTasks"]);
   const inProgress = data.inProgress || {};
-  const teamsBase = (settings.teamsUrl || DEFAULT_TEAMS_URL).replace(/\/?$/, "/");
+  const pendingTasks = data.pendingTasks || {};
+  const teamsBase = settings.teamsUrl || DEFAULT_TEAMS_URL;
   for (const t of tasks) {
     if (inProgress[t.task_id]) continue;
     inProgress[t.task_id] = Date.now();
-    await AlphaExt.storageSet({ inProgress });
-    const params = new URLSearchParams({
-      "alpha-task": t.task_id,
+    // Store the payload too: teams.js can fall back to storage if the deep
+    // link params are stripped by a redirect.
+    pendingTasks[t.task_id] = {
+      taskId: t.task_id,
       recipient: t.recipient || "",
-      code: t.message || "",
+      message: t.message || "",
       executor: "extension",
+      status: "pending",
+      storedAt: Date.now(),
+    };
+    await AlphaExt.storageSet({ inProgress, pendingTasks, lastTaskId: t.task_id });
+    await AlphaExt.tabsCreate({
+      url: teamsDeepLink(teamsBase, t.recipient || "", t.message || ""),
+      active: false,
     });
-    await AlphaExt.tabsCreate({ url: `${teamsBase}#${params.toString()}`, active: false });
   }
 }
 

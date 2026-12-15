@@ -1,8 +1,9 @@
 /* Alpha Verify — Discord content script.
  *
  * 1) Captures code-task payloads: the "Open Teams" link button in a Discord
- *    task carries #alpha-task=...&recipient=...&code=...&executor=... in its
- *    href. On click we store the payload (per task id) for teams.js.
+ *    task is a Teams deep link (/l/chat/0/0?users=...&message=...); the legacy
+ *    #alpha-task=... fragment form is also honored. On click/scan we store the
+ *    payload (per task id) for teams.js.
  * 2) Auto-clicks "Mark Sent": when the background worker reports the Teams
  *    message was sent, we find the task message containing the task id and
  *    click its Mark Sent button — the bot then DMs the student.
@@ -16,16 +17,35 @@
       const hash = url.hash.startsWith("#") ? url.hash.slice(1) : url.hash;
       const params = new URLSearchParams(hash);
       const taskId = params.get("alpha-task");
-      if (!taskId) return null;
-      return {
-        taskId,
-        recipient: params.get("recipient") || "",
-        message: params.get("code") || "",
-        executor: params.get("executor") || "extension",
-        discordUrl: window.location.href,
-        status: "pending",
-        storedAt: Date.now(),
-      };
+      if (taskId) {
+        return {
+          taskId,
+          recipient: params.get("recipient") || "",
+          message: params.get("code") || "",
+          executor: params.get("executor") || "extension",
+          discordUrl: window.location.href,
+          status: "pending",
+          storedAt: Date.now(),
+        };
+      }
+      // Teams deep link: /l/chat/0/0?users=<email>&message=<text>
+      if (url.pathname.includes("/l/chat/")) {
+        const recipient = url.searchParams.get("users") || "";
+        const message = url.searchParams.get("message") || "";
+        if (recipient || message) {
+          const m = message.match(/Task:\s*(VFY-[A-Z0-9]+)/);
+          return {
+            taskId: m ? m[1] : `link-${recipient}`,
+            recipient,
+            message,
+            executor: "extension",
+            discordUrl: window.location.href,
+            status: "pending",
+            storedAt: Date.now(),
+          };
+        }
+      }
+      return null;
     } catch {
       return null;
     }
@@ -40,7 +60,7 @@
 
   // Remember payloads from existing links (e.g. after a page reload).
   function scanExistingLinks() {
-    document.querySelectorAll('a[href*="#alpha-task="]').forEach((a) => {
+    document.querySelectorAll('a[href*="#alpha-task="], a[href*="/l/chat/0/0?"]').forEach((a) => {
       const payload = parsePayloadFromHref(a.getAttribute("href") || "");
       if (payload) storePayload(payload);
     });
@@ -52,7 +72,7 @@
   document.addEventListener(
     "click",
     (event) => {
-      const anchor = event.target.closest?.('a[href*="#alpha-task="]');
+      const anchor = event.target.closest?.('a[href*="#alpha-task="], a[href*="/l/chat/0/0?"]');
       if (!anchor) return;
       const payload = parsePayloadFromHref(anchor.getAttribute("href") || "");
       if (payload) storePayload(payload);

@@ -54,6 +54,7 @@ class Config:
     code_ttl_manual_minutes: int = 2880
     code_ttl_auto_minutes: int = 30
     image_retention_days: int = 30
+    post_retention_days: int = 30
     pending_expiry_days: int = 7
     code_default_executor: str = "manual"
     teams_url: str = "https://teams.microsoft.com/"
@@ -119,6 +120,7 @@ def load_config() -> Config:
         code_ttl_manual_minutes=_int("CODE_TTL_MANUAL_MINUTES", 2880),
         code_ttl_auto_minutes=_int("CODE_TTL_AUTO_MINUTES", 30),
         image_retention_days=_int("IMAGE_RETENTION_DAYS", 30),
+        post_retention_days=_int("POST_RETENTION_DAYS", 30),
         pending_expiry_days=_int("PENDING_EXPIRY_DAYS", 7),
         code_default_executor=os.getenv("CODE_DEFAULT_EXECUTOR", "manual").strip().lower(),
         teams_url=os.getenv("TEAMS_URL", "https://teams.microsoft.com/"),

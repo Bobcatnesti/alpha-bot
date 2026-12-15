@@ -39,15 +39,29 @@ async function saveSettings() {
   return settings;
 }
 
+// Teams deep link: /l/chat/0/0?users=<recipient>&message=<text> — Teams
+// opens the 1:1 chat and prefills the compose box itself.
 function teamsUrlForTask(task, settings) {
-  const base = (settings.teamsUrl || DEFAULTS.teamsUrl).replace(/\/?$/, "/");
-  const params = new URLSearchParams({
-    "alpha-task": task.task_id,
+  let base = (settings.teamsUrl || DEFAULTS.teamsUrl).replace(/\/+$/, "");
+  if (base.endsWith("/v2")) base = base.slice(0, -3).replace(/\/+$/, "");
+  const params = new URLSearchParams();
+  if (task.recipient) params.set("users", task.recipient);
+  if (task.message) params.set("message", task.message);
+  return `${base}/l/chat/0/0?${params.toString()}`;
+}
+
+async function storeTask(task) {
+  const data = await AlphaExt.storageGet("pendingTasks");
+  const tasks = data.pendingTasks || {};
+  tasks[task.task_id] = {
+    taskId: task.task_id,
     recipient: task.recipient || "",
-    code: task.message || "",
+    message: task.message || "",
     executor: "extension",
-  });
-  return `${base}#${params.toString()}`;
+    status: "pending",
+    storedAt: Date.now(),
+  };
+  await AlphaExt.storageSet({ pendingTasks: tasks, lastTaskId: task.task_id });
 }
 
 async function refreshTasks() {
@@ -77,6 +91,7 @@ async function refreshTasks() {
     const btn = document.createElement("button");
     btn.textContent = settings.autoSend ? "Send via Teams now (auto-send)" : "Open Teams (fill only)";
     btn.addEventListener("click", async () => {
+      await storeTask(task);
       await AlphaExt.tabsCreate({ url: teamsUrlForTask(task, settings), active: true });
     });
     div.append(title, meta, btn);

@@ -1,4 +1,5 @@
 from alpha_bot.cogs.forum import STAGES, stage_title
+from alpha_bot.cogs.review import REASON_CHOICES, REJECT_PRESETS
 
 
 def test_stage_title_format():
@@ -10,6 +11,12 @@ def test_stage_title_format():
 def test_stage_title_truncates_to_100():
     title = stage_title("VFY-ABC123", "x" * 200, "approved")
     assert len(title) <= 100
+
+
+def test_reason_choices_all_have_preset_text_except_other():
+    for code, _label, _emoji in REASON_CHOICES:
+        if code != "OTHER":
+            assert code in REJECT_PRESETS, code
 
 
 def test_all_stages_have_emoji_and_label():

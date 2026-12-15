@@ -1,14 +1,20 @@
 /* Alpha Verify — Teams content script.
  *
- * Fill-only assistant: it types the recipient + message into a new Teams chat
- * and NEVER presses Send. The admin verifies the person and presses Send.
- * After the send is detected, it notifies the background worker, which tells
- * the Discord tab to auto-click "Mark Sent".
+ * Fill-only assistant by default: it types the recipient + message into a new
+ * Teams chat and NEVER presses Send. The admin verifies the person and presses
+ * Send. After the send is detected, it notifies the background worker, which
+ * tells the Discord tab to auto-click "Mark Sent".
  *
- * Payload source: extension storage set by discord.js when the admin clicked the
- * task's "Open Teams" button (Teams strips unknown URL params, so storage —
- * not the URL — is the reliable channel). A #alpha-task= fragment on this
- * page is also honored as a fallback.
+ * Payload sources (in priority order):
+ * 1) Teams deep link: /l/chat/0/0?users=<email>&message=<text> — Teams opens
+ *    the 1:1 chat and prefills the compose box itself. We detect that
+ *    prefilled editor text and adopt it (no To-field driving, no re-typing).
+ * 2) A #alpha-task= fragment (legacy).
+ * 3) Extension storage set by discord.js when the admin clicked the task's
+ *    "Open Teams" button.
+ *
+ * Auto-send (dashboard opt-in) presses Send once filling/prefill is complete;
+ * send detection still verifies the sent bubble before reporting.
  */
 (() => {
   const TO_SELECTORS = [
@@ -41,6 +47,7 @@
   let sendScheduled = false;
   let autoSend = false;
   let reported = false;
+  let fillDisabled = false;
 
   function firstVisible(selectors) {
     for (const sel of selectors) {
@@ -59,7 +66,53 @@
     return (el.innerText || el.value || "").includes(text.split("\n")[0]);
   }
 
+  function taskIdFromMessage(message, fallbackRecipient) {
+    const m = (message || "").match(/Task:\s*(VFY-[A-Z0-9]+)/);
+    if (m) return m[1];
+    return fallbackRecipient ? `link-${fallbackRecipient}` : "link-unknown";
+  }
+
+  function parseDeepLink() {
+    const sources = [];
+    try {
+      sources.push(new URLSearchParams(location.search));
+    } catch {
+      /* ignore */
+    }
+    // SPA form after redirect: /v2/#/l/chat/0/0?users=...&message=...
+    const hash = location.hash || "";
+    const qIndex = hash.indexOf("?");
+    if (qIndex >= 0) sources.push(new URLSearchParams(hash.slice(qIndex + 1)));
+    for (const params of sources) {
+      const recipient = params.get("users") || params.get("user") || "";
+      const message = params.get("message") || "";
+      if (recipient || message) return { recipient, message };
+    }
+    return null;
+  }
+
   async function loadTask() {
+    const data = await AlphaExt.storageGet(["pendingTasks", "lastTaskId", "settings"]);
+    autoSend = data.settings?.autoSend === true;
+    fillDisabled = data.settings?.autoFill === false;
+    if (fillDisabled) {
+      task = null; // user opted out of all filling/watching
+      return;
+    }
+
+    const deepLink = parseDeepLink();
+    if (deepLink) {
+      task = {
+        taskId: taskIdFromMessage(deepLink.message, deepLink.recipient),
+        recipient: deepLink.recipient,
+        message: deepLink.message,
+        executor: "extension",
+        status: "pending",
+        source: "deep-link",
+      };
+      return;
+    }
+
     const fromHash = new URLSearchParams(location.hash.replace(/^#/, ""));
     if (fromHash.get("alpha-task")) {
       task = {
@@ -68,19 +121,51 @@
         message: fromHash.get("code") || "",
         executor: fromHash.get("executor") || "extension",
         status: "pending",
+        source: "hash",
       };
       return;
     }
-    const data = await AlphaExt.storageGet(["pendingTasks", "lastTaskId", "settings"]);
+
     const tasks = data.pendingTasks || {};
     const id = data.lastTaskId || Object.keys(tasks).pop();
     if (id && tasks[id] && tasks[id].status !== "sent") task = tasks[id];
-    if (data.settings?.autoFill === false) task = null; // user opted out
-    autoSend = data.settings?.autoSend === true;
-    // Dashboard/auto-poll payloads may arrive only via the URL fragment when
-    // storage was written by the background poller after this page loaded;
-    // loadTask runs once at startup, and the interval below re-checks fill
-    // state against the already-loaded task.
+    // Dashboard/auto-poll payloads may arrive only via the URL when storage
+    // was written after this page loaded; the interval below re-checks the
+    // editor (adoptPrefilled) against whatever task we have — or discovers
+    // one from a Teams-prefilled compose box.
+  }
+
+  // If Teams itself prefilled the compose box from a deep link, adopt that
+  // text as the task: the chat is already the right 1:1, so there is nothing
+  // to type into a To-field. Returns true when the editor holds our message.
+  function adoptPrefilled() {
+    if (fillDisabled || reported) return false;
+    const editor = firstVisible(MESSAGE_SELECTORS);
+    if (!editor) return false;
+    const current = (editor.innerText || editor.textContent || "").trim();
+    if (!/Alpha verification code:/.test(current)) return false;
+    const adoptedId = taskIdFromMessage(current, task?.recipient || "");
+    if (!task) {
+      task = {
+        taskId: adoptedId,
+        recipient: "",
+        message: current,
+        executor: "extension",
+        status: "pending",
+        source: "teams-editor",
+      };
+    } else {
+      // Prefer Teams' normalised editor text for send detection, and upgrade
+      // a placeholder link-* id to the real VFY- id from the message body.
+      task.message = current;
+      if (task.taskId && task.taskId.startsWith("link-") && !adoptedId.startsWith("link-")) {
+        task.taskId = adoptedId;
+      }
+      if (!task.source) task.source = "teams-editor";
+    }
+    filledTo = true;
+    filledMessage = true;
+    return true;
   }
 
   function clickSuggestion(recipient) {
@@ -99,7 +184,15 @@
   }
 
   async function tryFill() {
-    if (!task || reported) return;
+    if (reported) return;
+
+    const prefilled = adoptPrefilled();
+    if (!prefilled) {
+      if (!task) return;
+      // Deep-link task whose chat/editor has not rendered yet: Teams is
+      // opening the right 1:1 by itself — do not drive New chat / To-field.
+      if (task.source === "deep-link" || task.source === "teams-editor") return;
+    }
 
     if (!filledTo) {
       const newChatBtn = firstVisible(NEW_CHAT_SELECTORS);
@@ -189,9 +282,16 @@
 
   async function main() {
     await loadTask();
-    if (!task) return;
+    if (fillDisabled) return;
+    // Run even with no task yet: a deep-link prefill (or a poller-stored
+    // task) may only appear in the editor seconds after load.
+    const startedAt = Date.now();
     const timer = setInterval(async () => {
       if (reported) {
+        clearInterval(timer);
+        return;
+      }
+      if (!task && Date.now() - startedAt > 5 * 60 * 1000) {
         clearInterval(timer);
         return;
       }

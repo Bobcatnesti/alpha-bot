@@ -87,7 +87,7 @@ Copy `.env.example` → `.env` and fill in. Keys grouped:
 |---|---|---|
 | Discord | `DISCORD_TOKEN`, `GUILD_ID`, `COMMAND_PREFIX` | Token from §2; the rest mostly auto-filled by the provisioning script |
 | Roles/channels | `UNVERIFIED_ROLE_ID`, `VERIFIED_ROLE_ID`, `VERIFY_CHANNEL_ID`, `REVIEW_CHANNEL_ID`, `TASK_CHANNEL_ID`, `AUDIT_CHANNEL_ID`, `LOG_CHANNEL_ID` (optional) | Written by `setup_server.py`; `LOG_CHANNEL_ID` blank = auto-create hidden `#alpha-logs` |
-| Policy | `DOMAIN_WHITELIST` (default `sti.edu.ph`), `ALLOWED_BRANCHES` (blank = all), `MAX_*_ATTEMPTS`, `CODE_TTL_*`, `IMAGE_RETENTION_DAYS=30`, `CODE_DEFAULT_EXECUTOR=manual\|extension\|scrape`, `TEAMS_URL` | Domain whitelist accepts any subdomain suffix (e.g. `@campus.sti.edu.ph`) |
+| Policy | `DOMAIN_WHITELIST` (default `sti.edu.ph`), `ALLOWED_BRANCHES` (blank = all), `MAX_*_ATTEMPTS`, `CODE_TTL_*`, `IMAGE_RETENTION_DAYS=30`, `POST_RETENTION_DAYS=30`, `CODE_DEFAULT_EXECUTOR=manual\|extension\|scrape`, `TEAMS_URL` | Domain whitelist accepts any subdomain suffix (e.g. `@campus.sti.edu.ph`) |
 | OCR | `OCR_ENGINE=auto\|tesseract\|rapid\|ocrs\|paddle`, `TESSERACT_CMD`, `OCRS_CMD`, `OCR_MIN_FIELD_CONFIDENCE` | See §8 |
 | VLM rescue | `VLM_ENABLED`, `VLM_URL`, `VLM_MODEL`, `VLM_TIMEOUT_SECONDS`, `VLM_MAX_IMAGE_SIDE` | See §9 |
 | Scrape | `SCRAPE_ENABLED`, `SCRAPE_HEADLESS` | See §7 |
@@ -133,9 +133,13 @@ only *who clicks* differs:
    (Chrome/Edge: `chrome://extensions` → Developer mode → Load unpacked;
    Firefox ≥121: `about:debugging` → Load Temporary Add-on → `manifest.firefox.json`;
    sign via AMO for permanence). Admin clicks the task's **Open Teams** button →
-   extension fills the chat → admin verifies the person → presses **Send** →
-   extension auto-clicks **Mark Sent** in the Discord tab. The extension never
-   sends anything itself.
+   Teams opens the 1:1 chat with the code message **prefilled** (deep link
+   `/l/chat/0/0?users=<email>&message=<text>`; without the extension this still
+   works — just verify the person and press Send) → extension detects the
+   prefilled box / auto-clicks **Mark Sent** in the Discord tab after Send.
+   The extension never sends anything itself unless you tick **Auto-send** in
+   its dashboard options (then its poller opens Teams per pending task and
+   clicks Send; keep the bot running with `LOCAL_API_ENABLED=true` for that).
 3. **Scrape (unattended, optional):** `uv sync --extra scrape` +
    `uv run playwright install chromium`, set `SCRAPE_ENABLED=true`, and log the
    profile in once interactively (`scripts/`/provider login helper — no passwords
@@ -192,6 +196,11 @@ prompt. It runs **rescue-only**, behind validators + admin approval.
 - **Logs:** console/stderr plus the hidden `#alpha-logs` Discord channel and
   `#audit-log` event trail. Retention deletes SAI images (and their review
   messages) after `IMAGE_RETENTION_DAYS` (default 30).
+- **Auto-delete old posts:** after `POST_RETENTION_DAYS` (default 30) the
+  cleanup deletes review + code-task messages at retention and the whole
+  admin forum post for finished (verified/rejected/expired/cancelled)
+  verifications; a daily sweep also removes orphan/duplicate forum posts.
+  Set `POST_RETENTION_DAYS=0` to keep finished posts forever as a roster.
 
 ## 11. Troubleshooting
 

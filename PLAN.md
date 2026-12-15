@@ -336,15 +336,20 @@ warnings. Buttons **Approve / Edit fields / Reject**:
 Shared payload for every executor: `{task_id (VFY-…), recipient_school_email,
 message_text_with_code, executor, expiry}`. The task embed shows recipient and message
 in copyable code blocks, instructions, and buttons **Mark Sent / Reissue code /
-Cancel**, plus a link button to Teams carrying the payload in the URL fragment
-(`#alpha-task=…&recipient=…&code=…`) for the extension to capture on click.
+Cancel**, plus an **Open Teams** link button using Teams' own deep-link format
+(`/l/chat/0/0?users=<school email>&message=<text>`) — Teams opens the 1:1 chat
+with the message prefilled, no extension needed for the fill. The legacy
+`#alpha-task=…` fragment form is still honored by the extension.
 
-- **Manual:** admin clicks through to Teams, new chat to the exact school address,
-  pastes the message, presses Send, clicks **Mark Sent** in Discord.
+- **Manual:** admin clicks **Open Teams** (or copies recipient + message from
+  the task embed), verifies the chat is the exact school address, presses Send,
+  clicks **Mark Sent** in Discord.
 - **Extension:** Discord content script stores the payload on the task-button click;
-  Teams content script types the recipient in the To field, clicks the matching
+  Teams content script either adopts the deep-link-prefilled compose box or
+  (legacy flow) types the recipient in the To field, clicks the matching
   suggestion, fills the message box (admin visually verifies the person), and
-  **never sends**. Admin presses Send → extension detects the sent message →
+  **never sends** unless the dashboard's opt-in **Auto-send** is enabled.
+  Admin presses Send → extension detects the sent message →
   background script finds the Discord tab → auto-clicks that task's **Mark Sent**
   (or reopens the channel if the tab is closed) → bot DMs the student. The extension
   is an accelerator only: if it fails, the manual path still works.
@@ -373,6 +378,15 @@ Daily loop (and on startup): delete `image_path` + review Discord message when
 expired/cancelled records; expire pendings inactive >7 days. Audit fields survive —
 disputes reconstruct from audit + extracted fields, not the deleted image.
 Auto-bounced (§8 🔴) images: deleted immediately, audit metadata only.
+
+**Auto-delete posts no longer needed** (`POST_RETENTION_DAYS`, default 30;
+`0` keeps posts forever): at retention the review message and code-task
+message are deleted wherever they live (text channel or forum thread), and a
+terminal verification's whole admin forum post is deleted with
+`forum_thread_id` cleared. A daily forum sweep also deletes orphan/duplicate
+posts (title parses to a `VFY-…` id whose canonical post is another thread, or
+whose DB record is gone past retention). Live/non-terminal canonical posts
+are never deleted.
 
 ## 12. Reliability & multi-node
 

@@ -7,7 +7,9 @@
   "host_permissions": [
     "https://discord.com/*",
     "https://teams.microsoft.com/*",
-    "https://teams.cloud.microsoft/*"
+    "https://teams.cloud.microsoft/*",
+    "http://127.0.0.1:8765/*",
+    "http://localhost:8765/*"
   ],
   "background": {
     "scripts": ["api.js", "background.js"]

@@ -31,19 +31,16 @@ START_VIEW_ID = "alpha:start"
 
 def instructions_embed() -> discord.Embed:
     embed = discord.Embed(
-        title="Alpha verification — upload your SAI",
+        title="Verify your SAI",
         description=(
-            "Please send a clear photo of your **Student Assessment Invoice** here.\n\n"
-            "Include the whole top section: STI header, Student Name, Student Number, "
-            "MS Office email, Program/Year, School Year & Term. The lower half "
-            "(fees/schedule/signature) is not required.\n\n"
-            "Tips: paper flat • even light, no shadows • corners aligned • **flip the "
-            "stapled receipt over behind the page** (it's stapled at the top-left logo "
-            "and covers a third to half of the page when left flat — don't remove the staple)."
+            "Send a photo of your **Student Assessment Invoice** here.\n"
+            "Top section only: header · name · number · MS Office email · program · term.\n"
+            "Flat paper, even light, corners aligned.\n"
+            "**Flip the stapled receipt behind the page** (don't remove the staple)."
         ),
-        color=discord.Color.brand_green(),
+        color=discord.Color.blurple(),
     )
-    embed.set_footer(text="Your photo is only seen by the admins and is deleted after 30 days.")
+    embed.set_footer(text="Admins only · deleted after 30 days")
     return embed
 
 
@@ -139,12 +136,10 @@ class StartView(discord.ui.View):
 
 def setup_embed() -> discord.Embed:
     return discord.Embed(
-        title="New here? Verify to enter",
+        title="Verify to enter",
         description=(
-            "Press **Start Verification** below. You'll upload a photo of your "
-            "Student Assessment Invoice (top section is enough), an admin will "
-            "review it, then you'll confirm a code sent to your school Teams "
-            "account. Takes a few minutes."
+            "Press **Start Verification** — upload your SAI photo, an admin reviews it, "
+            "then you confirm a code sent to your school Teams account."
         ),
         color=discord.Color.blurple(),
     )
