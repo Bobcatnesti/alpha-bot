@@ -494,6 +494,64 @@ def _ocrs_words(image: Image.Image, cfg: Config) -> list[WordBox]:
     return _ocrs_words_from_json(data)
 
 
+def paddle_available() -> bool:
+    try:
+        return importlib.util.find_spec("paddleocr") is not None and importlib.util.find_spec("paddle") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+_PADDLE_ENGINE = None
+
+
+def _paddle_words_from_result(result: object) -> list[WordBox]:
+    """Parse PaddleOCR 2.x ocr() output: [page][line] = [box, [text, score]]."""
+    words: list[WordBox] = []
+    if not result:
+        return words
+    pages = result if isinstance(result, list) else [result]
+    for page in pages:
+        if not page:
+            continue
+        for entry in page:
+            try:
+                box, text_score = entry[0], entry[1]
+                text = str(text_score[0]).strip()
+                score = float(text_score[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if not text:
+                continue
+            try:
+                xs = [float(p[0]) for p in box]
+                ys = [float(p[1]) for p in box]
+            except (TypeError, ValueError, IndexError):
+                continue
+            conf = score * 100 if 0 <= score <= 1 else score
+            words.append(WordBox(text, min(xs), min(ys), max(xs), max(ys), conf))
+    return words
+
+
+def _paddle_words(image: Image.Image, cfg: Config) -> list[WordBox]:
+    global _PADDLE_ENGINE
+    if _PADDLE_ENGINE is None:
+        try:
+            from paddleocr import PaddleOCR
+            _PADDLE_ENGINE = PaddleOCR(use_angle_cls=True, lang="en", show_log=False)
+        except EngineUnavailable:
+            raise
+        except Exception as exc:
+            raise EngineUnavailable(f"paddleocr init failed: {exc}") from exc
+    with tempfile.TemporaryDirectory() as td:
+        img_path = Path(td) / "img.png"
+        image.save(img_path)
+        try:
+            result = _PADDLE_ENGINE.ocr(str(img_path), cls=True)
+        except Exception as exc:
+            raise EngineUnavailable(str(exc)) from exc
+    return _paddle_words_from_result(result)
+
+
 def _engine_words(engine: str, image: Image.Image, cfg: Config) -> list[WordBox]:
     if engine == "tesseract":
         return _tesseract_words(image, cfg)
@@ -501,6 +559,8 @@ def _engine_words(engine: str, image: Image.Image, cfg: Config) -> list[WordBox]
         return _rapid_words(image)
     if engine == "ocrs":
         return _ocrs_words(image, cfg)
+    if engine == "paddle":
+        return _paddle_words(image, cfg)
     raise EngineUnavailable(f"unknown engine {engine!r}")
 
 
@@ -514,6 +574,8 @@ def _engine_order(cfg: Config) -> list[str]:
         return ["rapid"] if avail_r else []
     if cfg.ocr_engine == "ocrs":
         return ["ocrs"] if avail_o else []
+    if cfg.ocr_engine == "paddle":
+        return ["paddle"] if paddle_available() else []
     # auto: tesseract -> rapid. ocrs is opt-in (OCR_ENGINE=ocrs) so rescue
     # attempts don't pay a third engine's subprocess cost by default.
     order: list[str] = []
@@ -658,7 +720,7 @@ def extract_sai_sync(image_path: str | Path, cfg: Config) -> ExtractedSAI:
 
     def variants_for(engine: str) -> list[str]:
         names = [name for name, _ in var_list]
-        if engine in {"rapid", "ocrs"}:
+        if engine in {"rapid", "ocrs", "paddle"}:
             # Their detectors handle small rotations natively; skip the
             # ±5°/±10° deskews, keep quarter-turns for sideways/upside-down.
             names = [n for n in names if not (n.startswith("rot+") or n.startswith("rot-"))]

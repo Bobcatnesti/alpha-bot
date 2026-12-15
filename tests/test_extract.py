@@ -7,6 +7,7 @@ from alpha_bot.ocr.extract import (
     ExtractedSAI,
     _merge_candidates,
     _ocrs_words_from_json,
+    _paddle_words_from_result,
     _snap_email_domain,
     extract_from_words,
 )
@@ -120,6 +121,19 @@ def test_ocrs_json_parsing():
     assert (words[0].x0, words[0].y0, words[0].x1, words[0].y1) == (401.0, 114.0, 448.0, 137.0)
     assert words[0].conf == 80.0  # ocrs emits no confidence -> neutral default
     assert words[2].conf == 87.0  # fractional confidence scaled to 0-100
+
+
+def test_paddle_result_parsing():
+    result = [[
+        [[[100, 200], [300, 200], [300, 240], [100, 240]], ["STUDENT NAME:", 0.99]],
+        [[[320, 200], [520, 200], [520, 240], [320, 240]], ["DELA CRUZ, JUAN D.", 0.87]],
+    ]]
+    words = _paddle_words_from_result(result)
+    assert [w.text for w in words] == ["STUDENT NAME:", "DELA CRUZ, JUAN D."]
+    assert (words[1].x0, words[1].y0, words[1].x1, words[1].y1) == (320.0, 200.0, 520.0, 240.0)
+    assert words[1].conf == 87.0
+    assert _paddle_words_from_result(None) == []
+    assert _paddle_words_from_result([None]) == []
 
 
 def test_empty_words():
